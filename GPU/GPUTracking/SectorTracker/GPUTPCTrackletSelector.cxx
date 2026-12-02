@@ -23,6 +23,8 @@
 
 using namespace o2::gpu;
 
+static_assert(GPUTPCGeometry::NROWS >= GPUCA_PAR_TRACKLET_SELECTOR_HITS_REG_SIZE);
+
 // Tracklets are sorted by (length, LastRow) ahead of selection (see GPUTPCTrackletSort_comp), via
 // an index permutation sorted with GPUCommonAlgorithm::sortOnDevice (host-launched, CUB
 // DeviceMergeSort) -- not the tracklet records themselves, since sortOnDevice needs a genuine
@@ -80,7 +82,7 @@ GPUdii() void GPUTPCTrackletSelector::Thread<0>(int32_t nBlocks, int32_t nThread
     uint32_t gap = 0;
     uint32_t nShared = 0;
     uint32_t nHits = 0;
-    const uint32_t minHits = tracker.Param().rec.tpc.minNClustersTrackSeed == -1 ? tracker.Param().tpcMinHitsB5(tracklet.Param().QPt() * tracker.Param().qptB5Scaler) : tracker.Param().rec.tpc.minNClustersTrackSeed;
+    const uint32_t minHits = tracker.Param().rec.tpc.minNClustersTrackSeed == -1 ? tracker.Param().tpcMinHitsB5Abs(CAMath::Abs(tracklet.Param().QPt() * tracker.Param().qptB5Scaler)) : tracker.Param().rec.tpc.minNClustersTrackSeed;
     const uint32_t sharingMinNorm = minHits * tracker.Param().rec.tpc.trackletMinSharedNormFactor;
     const float maxSharedNorm = maxSharedFrac * sharingMinNorm;
 

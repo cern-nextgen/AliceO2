@@ -33,9 +33,9 @@ class GPUTPCTracker;
 // GPUTPCTrackletSelector::Thread<0>'s per-tracklet select-loop trip count, with LastRow as a
 // secondary tie-break key.
 struct GPUTPCTrackletSort_comp {
-  const uint32_t* const mFirstRow;
-  const uint32_t* const mLastRow;
-  GPUhd() GPUTPCTrackletSort_comp(uint32_t* firstRow, uint32_t* lastRow) : mFirstRow(firstRow), mLastRow(lastRow) {}
+  const uint8_t* const mFirstRow;
+  const uint8_t* const mLastRow;
+  GPUhd() GPUTPCTrackletSort_comp(const uint8_t* firstRow, const uint8_t* lastRow) : mFirstRow(firstRow), mLastRow(lastRow) {}
   GPUd() bool operator()(int32_t a, int32_t b) const
   {
     const uint32_t lenA = mLastRow[a] - mFirstRow[a], lenB = mLastRow[b] - mFirstRow[b];
@@ -64,7 +64,6 @@ class GPUTPCTrackletSelector : public GPUKernelTemplate
     int32_t mNThreadsTotal; // total n threads
     int32_t mNTracklets;    // n of tracklets
     int32_t mReserved;      // for alignment reasons
-    static_assert(GPUTPCGeometry::NROWS >= GPUCA_PAR_TRACKLET_SELECTOR_HITS_REG_SIZE);
     GPUTPCHitId mHits[GPUCA_PAR_TRACKLET_SELECTOR_HITS_REG_SIZE][GPUCA_GET_THREAD_COUNT(GPUCA_LB_GPUTPCTrackletSelector)];
   };
 
