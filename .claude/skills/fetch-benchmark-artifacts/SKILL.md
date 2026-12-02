@@ -37,7 +37,7 @@ This creates one subdirectory per artifact bundle inside `<dest-dir>`, named `<m
 | file | present for | what it is |
 |---|---|---|
 | `standalone_<name>.csv` | all | raw per-run debug dump: one row per kernel per benchmark run, not yet averaged |
-| `summary_standalone_<name>.csv` | all | the already-averaged timing table (`name,mean,stdev,count`) — this is what the CI step summary table is built from; read this first if the question is just "did the runtime regress" |
+| `summary_standalone_<name>.csv` | all | the already-averaged timing table (`name,mean,stdev,count,runs`) — this is what the CI step summary table is built from; read this first if the question is just "did the runtime regress" |
 | `<name>_detail.csv` | GPU rows only | the profiler detail data — **format depends on platform, see below** |
 | `<name>.ncu-rep` | h100, rtx6000 | binary Nsight Compute report, covers every sector-launch of the profiled kernels in one event |
 | `<name>.nsys-rep` | h100, rtx6000, l40s | binary Nsight Systems report |
@@ -56,5 +56,5 @@ The raw, unaggregated rocprofv3 output (`<name>_detail_counter_collection.csv`) 
 ## 5. Interpreting what you find
 
 - **`-rep`/`pftrace` files**: if the right CLI tool (`ncu`, `nsys`, a Perfetto reader) isn't installed locally, say so plainly rather than silently skipping them — these are binary formats, there's no fallback text parse. If `ncu` is available, `ncu --import <file>.ncu-rep --csv --print-summary per-kernel` re-derives the same kind of summary the `_detail.csv` already has, straight from the raw report, which is useful if you need a different `--section` breakdown than whatever this particular CI run happened to request (check `PROFILING_KERNELS_REGEX` and `matrix.metrics` in the workflow file for what was actually captured).
-- **Comparing two runs** (e.g. "did this regress against the baseline"): don't re-derive the statistics from scratch — `.github/scripts/csv_to_md.py` already implements the Welch's-t-test comparison CI itself uses (same `mean`/`stdev`/`count` summary CSVs as input). Run it directly: `python3 .github/scripts/csv_to_md.py --runs <N> --baseline <old>/summary_standalone_<name>.csv --current <new>/summary_standalone_<name>.csv`.
+- **Comparing two runs** (e.g. "did this regress against the baseline"): don't re-derive the statistics from scratch — `.github/scripts/csv_to_md.py` already implements the Welch's-t-test comparison CI itself uses (same `mean`/`stdev`/`count`/`runs` summary CSVs as input, with each side's own retained-run count read from its `runs` column). Run it directly: `python3 .github/scripts/csv_to_md.py --baseline <old>/summary_standalone_<name>.csv --current <new>/summary_standalone_<name>.csv`.
 - **Low occupancy / low active-lane numbers on `ExtrapolationTracking`** are expected, not a new finding — this repo has an known, already-diagnosed severe under-occupancy issue in that kernel (sparse candidates against a fixed large launch grid). Worth knowing before treating it as a surprise regression.
