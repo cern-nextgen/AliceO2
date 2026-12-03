@@ -2,14 +2,14 @@
 """Render baseline-vs-latest comparison bar charts from standalone-benchmark.yml CI artifacts.
 
 Reads summary_standalone_<platform>.csv ("name,mean,stdev,count", values in
-microseconds) from two artifact directories -- each the kind of directory
-`gh run download` or the ci-artifact-fetcher subagent produces, containing one
-`<platform>-artifact/` subfolder per matrix GPU -- and renders one grouped bar
+microseconds) from the <platform>-<commit>/ artifact folders, as produced by the
+ci-artifact-fetcher subagent, for two commits and renders one grouped bar
 chart per requested metric: one bar pair (baseline hatched, latest solid) per
 platform, with error bars and a %-change annotation.
 """
 import argparse
 import csv
+import glob
 import os
 import re
 import sys
@@ -43,12 +43,14 @@ def slugify(name):
     return re.sub(r"_+", "_", s).strip("_")
 
 
-def read_summary(artifacts_dir, platform, metric):
+def read_summary(artifacts_dir, commit, platform, metric):
     """Return (mean_us, stdev_us) for one metric row, or None if missing."""
-    path = os.path.join(artifacts_dir, f"{platform}-artifact", f"summary_standalone_{platform}.csv")
-    if not os.path.isfile(path):
+    paths = glob.glob(os.path.join(artifacts_dir, f"{platform}-{commit}*", f"summary_standalone_{platform}.csv"))
+    if not paths:
         return None
-    with open(path, newline="") as f:
+    if len(paths) > 1:
+        sys.exit(f"error: commit '{commit}' is ambiguous for {platform}: {paths}")
+    with open(paths[0], newline="") as f:
         for row in csv.DictReader(f):
             if row["name"] == metric:
                 return float(row["mean"]), float(row["stdev"])
@@ -61,10 +63,11 @@ def platform_label(platform):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--baseline", required=True, help="Artifacts directory for the baseline commit")
+    ap.add_argument("--baseline", required=True, help="Baseline commit hash (may be abbreviated)")
     ap.add_argument("--baseline-label", required=True, help="Short label for the baseline (e.g. a short SHA)")
-    ap.add_argument("--latest", required=True, help="Artifacts directory for the latest commit")
+    ap.add_argument("--latest", required=True, help="Latest commit hash (may be abbreviated)")
     ap.add_argument("--latest-label", required=True, help="Short label for the latest commit (e.g. a short SHA)")
+    ap.add_argument("--artifacts-dir", default="/shared/ci-artifacts", help="Directory holding the <platform>-<commit> folders")
     ap.add_argument("--metrics", required=True, help="Comma-separated exact row names from the summary CSVs")
     ap.add_argument("--platforms", default=",".join(DEFAULT_PLATFORMS),
                      help=f"Comma-separated platform artifact names (default: {','.join(DEFAULT_PLATFORMS)})")
@@ -98,8 +101,8 @@ def main():
         present_platforms = []
         base_means, base_stdev, latest_means, latest_stdev = [], [], [], []
         for p in platforms:
-            b = read_summary(args.baseline, p, metric)
-            l = read_summary(args.latest, p, metric)
+            b = read_summary(args.artifacts_dir, args.baseline, p, metric)
+            l = read_summary(args.artifacts_dir, args.latest, p, metric)
             if b is None:
                 print(f"warning: no '{metric}' row for {p} in baseline ({args.baseline}), skipping {p}", file=sys.stderr)
                 continue

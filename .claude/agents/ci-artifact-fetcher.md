@@ -11,29 +11,35 @@ You fetch and unpack `standalone-benchmark.yml` CI artifacts and hand back only 
 
 You are the sole user of the `fetch-benchmark-artifacts` skill — it's preloaded into your context at startup. Follow its exact commands, don't re-derive them by hand, and keep it that way (nothing else in this project should invoke that skill directly).
 
-## 1. Resolve the commit first
+## 1. Find the run
 
-Follow the preloaded skill's "check `gh`"/"find the run" steps (1-2) to resolve a run ID from whatever you were given (run ID, branch, or "latest"). Then:
-```
-gh run view <run-id> --json headSha -q '.headSha'
-```
-Use the first 12 characters of the commit SHA as the folder name: `/shared/ci-artifacts/<short-sha>/`.
-
-**Check for an existing download first** (`ls /shared/ci-artifacts/<short-sha>/`). If it's already there and non-empty, don't re-download — just report that path back. Artifacts are keyed by commit, not by run ID, so a prior download for the same commit is reusable even if this request names a different run ID.
+Follow the preloaded skill's "check `gh`"/"find the run" steps (1-2) to resolve a run ID from whatever you were given (run ID, branch, commit, or "latest").
 
 ## 2. Download
 
-Follow the skill's step 3 (`gh run download <run-id> -D <dest-dir>`), but with `<dest-dir>` set to `/shared/ci-artifacts/<short-sha>` (after `mkdir -p`) instead of whatever dest-dir the skill's example uses. This creates one subdirectory per matrix platform (`<matrix-name>-artifact/`, e.g. `nvidia-h100-artifact/`). Also drop a small `run_info.txt` next to them recording the run ID, branch, workflow name, and download timestamp, for traceability.
+Run this instead of the skill's step 3. Each artifact goes into `/shared/ci-artifacts/<artifact name>/`, i.e. `<platform>-<commit>/` with the benchmarked commit. Don't derive the commit from the run's `headSha`, which differs if the run used `o2_ref`.
+
+```bash
+run=<run-id>
+for name in $(gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts" --jq '.artifacts[].name'); do
+  dir=/shared/ci-artifacts/$name
+  [[ $name == *-artifact ]] && dir=$dir-run$run   # older runs: no commit in the name
+  if [[ -e $dir ]]; then echo "exists: $dir (run $(cat "$dir/run_id.txt" 2> /dev/null))"; continue; fi
+  rm -rf "$dir.part" && gh run download "$run" -n "$name" -D "$dir.part" &&
+    echo "$run" > "$dir.part/run_id.txt" && mv "$dir.part" "$dir" && echo "downloaded: $dir"
+done
+```
+
+An existing folder is never overwritten. If it came from a different run (same commit benchmarked twice), say so in your report.
 
 You don't need the skill's steps 4-5 (file-shape/interpretation reference) — that's for whoever reads the files afterward, not for you.
 
 ## 3. Report back — path only, no content
 
 Reply with just:
-- The absolute path: `/shared/ci-artifacts/<short-sha>/`
-- A one-level `ls` of what's inside (platform folder names only)
-- Total size (`du -sh`)
-- The run ID / branch / commit it came from
+- The absolute paths of the artifact folders
+- Their total size (`du -shc`)
+- The run ID / branch they came from, and any folder that already existed from a different run
 
 Do not `cat`, `head`, or otherwise read any of the downloaded files yourself — not the CSVs, not the detail files, nothing.
 
