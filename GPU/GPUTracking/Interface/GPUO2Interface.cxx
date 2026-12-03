@@ -30,6 +30,7 @@
 #include <thread>
 #include <optional>
 #include <mutex>
+#include <format>
 
 using namespace o2::gpu;
 
@@ -126,9 +127,7 @@ void GPUO2Interface::Deinitialize()
       mCtx[0].mRec->TerminatePipelineWorker();
       mInternals->pipelineThread->join();
     }
-    for (uint32_t i = 0; i < mNContexts; i++) {
-      mCtx[i].mRec->Finalize();
-    }
+    mCtx[0].mRec->Finalize();
     mCtx[0].mRec->Exit();
     for (int32_t i = mNContexts - 1; i >= 0; i--) {
       mCtx[i].mRec.reset();
@@ -146,16 +145,13 @@ void GPUO2Interface::DumpEvent(int32_t nEvent, GPUTrackingInOutPointers* data, u
 {
   const auto oldPtrs = mCtx[iThread].mChain->mIOPtrs;
   mCtx[iThread].mChain->mIOPtrs = *data;
-  char fname[1024];
-  snprintf(fname, 1024, "%sevent.%d.dump", dir, nEvent);
-  mCtx[iThread].mChain->DumpData(fname);
+  mCtx[iThread].mChain->DumpData(std::format("{}event.{}.dump", dir, nEvent).c_str());
   if (nEvent == 0) {
 #ifdef GPUCA_BUILD_QA
     if (mConfig->configProcessing.runMC) {
       mCtx[iThread].mChain->ForceInitQA();
-      snprintf(fname, 1024, "mc.%d.dump", nEvent);
       mCtx[iThread].mChain->GetQA()->UpdateChain(mCtx[iThread].mChain);
-      mCtx[iThread].mChain->GetQA()->DumpO2MCData(fname);
+      mCtx[iThread].mChain->GetQA()->DumpO2MCData(std::format("{}mc.{}.dump", dir, nEvent).c_str());
     }
 #endif
   }

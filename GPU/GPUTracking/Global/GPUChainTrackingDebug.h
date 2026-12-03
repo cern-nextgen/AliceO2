@@ -46,7 +46,9 @@ enum GPUChainTrackingDebugFlags : uint32_t {
   TPCClustererSuppressedPeaks = 1 << 20,
   TPCClustererChargeMap = 1 << 21,
   TPCClustererChargeMapSplit = 1 << 22,
-  TPCClustererZeroedCharges = 1 << 23
+  TPCClustererZeroedCharges = 1 << 23,
+  TPCOccupancyMap = 1 << 24,
+  TrackingRefit = 1 << 25
 };
 
 template <class T, class S, typename... Args>
@@ -67,7 +69,7 @@ inline bool GPUChain::DoDebugAndDump(GPUChain::RecoStep step, uint32_t mask, boo
 }
 
 template <typename... Args>
-inline bool GPUChain::DoDebugDump(uint32_t mask, std::function<void(Args&...)> func, Args&... args)
+inline bool GPUChain::DoDebugDump(uint32_t mask, const std::function<void(Args&...)>& func, Args&... args)
 {
   if (GetProcessingSettings().debugLevel >= 6 && (mask == 0 || (GetProcessingSettings().debugMask & mask))) {
     func(args...);

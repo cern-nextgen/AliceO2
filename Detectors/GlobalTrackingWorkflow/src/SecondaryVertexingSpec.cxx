@@ -18,14 +18,9 @@
 #include "Framework/CCDBParamSpec.h"
 #include "ReconstructionDataFormats/Decay3Body.h"
 #include "DataFormatsGlobalTracking/RecoContainer.h"
-#include "ReconstructionDataFormats/TrackTPCITS.h"
 #include "ReconstructionDataFormats/GlobalTrackID.h"
-#include "DataFormatsTPC/TrackTPC.h"
-#include "DataFormatsITS/TrackITS.h"
 #include "DetectorsBase/Propagator.h"
-#include "DetectorsBase/GeometryManager.h"
 #include "GlobalTrackingWorkflow/SecondaryVertexingSpec.h"
-#include "SimulationDataFormat/MCEventLabel.h"
 #include "CommonUtils/NameConf.h"
 #include "DetectorsVertexing/SVertexer.h"
 #include "StrangenessTracking/StrangenessTracker.h"
@@ -75,6 +70,7 @@ class SecondaryVertexingSpec : public Task
   const o2::gpu::TPCFastTransformPOD* mTPCCorrMaps{nullptr};
   GTrackID::mask_t mSrc{};
   bool mEnableCCDBParams = false;
+  bool mInitOnceDone = false;
   bool mEnableCascades = false;
   bool mEnable3BodyVertices = false;
   bool mEnableStrangenessTracking = false;
@@ -115,6 +111,18 @@ void SecondaryVertexingSpec::run(ProcessingContext& pc)
   updateTimeDependentParams(pc);
   storeConfigs(pc);
   mVertexer.process(recoData, pc);
+
+  // pool rejection info (map is empty unless SVertexer was compiled with _FILL_SV_POOL_REJECTIONS_)
+  const auto& rejMap = mVertexer.getPoolRejections();
+  auto& poolRej = pc.outputs().make<std::vector<o2d::PoolRejRecord>>(Output{"GLO", "SVREJPOOL", 0}, rejMap.size());
+  size_t irec = 0;
+  for (const auto& [key, rej] : rejMap) {
+    auto [gid, iv] = o2d::PoolRejRecord::rejectionKey2GidIv(key);
+    auto& rec = poolRej[irec++];
+    rec.gid = gid;
+    rec.vtID = iv;
+    rec.rej = rej;
+  }
 
   mTimer.Stop();
   auto calls = mVertexer.getNFitterCalls();
@@ -195,7 +203,7 @@ void SecondaryVertexingSpec::updateTimeDependentParams(ProcessingContext& pc)
     auto const& raw = pc.inputs().get<const char*>("corrMap");
     mTPCCorrMaps = &gpu::TPCFastTransformPOD::get(raw);
   }
-  static bool initOnceDone = false;
+  auto& initOnceDone = mInitOnceDone;
   if (!initOnceDone) { // this params need to be queried only once
     initOnceDone = true;
     mVertexer.init();
@@ -312,6 +320,7 @@ DataProcessorSpec getSecondaryVertexingSpec(GTrackID::mask_t src, bool enableCas
       LOG(info) << "Strangeness tracker will use MC";
     }
   }
+  outputs.emplace_back("GLO", "SVREJPOOL", 0, Lifetime::Timeframe); // track pool rejection records (filled only if SVertexer is built with _FILL_SV_POOL_REJECTIONS_)
   outputs.emplace_back("META", "SVERTEXER", 0, Lifetime::Sporadic);
 
   return DataProcessorSpec{

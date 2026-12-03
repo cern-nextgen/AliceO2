@@ -15,6 +15,7 @@
 #include "GPUReconstructionCPUDevice.h"
 #include "GPULogging.h"
 
+#include <format>
 #include <stdexcept>
 #include <string>
 
@@ -72,19 +73,18 @@ int32_t GPUReconstructionCPUDevice::genRTC(std::string& filename, uint32_t& nCom
   rtchelpers::Cache cache(proc, "cpudevice", {rtcSource, rtcparam, baseCommand, kernelsall, launchBounds, compilerVersions});
   if (!cache.load(filename, RTC_BIN_EXTENSION, nCompile)) {
     rtchelpers::compile(proc, nCompile, "CPUDevice", [&](uint32_t i) {
-      const std::string fileBase = filename + "_" + std::to_string(i);
-      if (proc.debugLevel >= 3) {
+      const std::string fileBase = std::format("{}_{}", filename, i);
+      if (proc.debugLevel >= 3 && !proc.debugSilent) {
         printf("Compiling %s\n", (fileBase + RTC_SRC_EXTENSION).c_str());
       }
       const bool deterministic = rtchelpers::deterministic(proc, GetKernelName(i));
       rtchelpers::writeSource(fileBase + RTC_SRC_EXTENSION, deterministic, rtcparam, launchBounds, rtcSource, proc.rtc.compilePerKernel ? kernels[i] : kernelsall);
 
       // Export only the kernel entry points, everything else stays local to the RTC library to avoid symbol collisions
-      FILE* fp = fopen((fileBase + RTC_MAP_EXTENSION).c_str(), "w+b");
-      if (fp == nullptr || fprintf(fp, "{ global: krnl_*; local: *; };\n") < 0) {
+      unique_file fp(fopen((fileBase + RTC_MAP_EXTENSION).c_str(), "w+b"));
+      if (!fp || fprintf(fp.get(), "{ global: krnl_*; local: *; };\n") < 0) {
         throw std::runtime_error("Error writing version script");
       }
-      fclose(fp);
 
       const std::string command = baseCommand + (deterministic ? " " + noFastMath : "") + " -Wl,--version-script=" + fileBase + RTC_MAP_EXTENSION + " -x c++ " + fileBase + RTC_SRC_EXTENSION + " -o " + fileBase + RTC_BIN_EXTENSION;
       rtchelpers::runCommand(proc, command, fileBase + RTC_SRC_EXTENSION, "Error during CPUDevice RTC compilation");
@@ -102,7 +102,7 @@ void GPUReconstructionCPUDevice::genAndLoadRTC()
     throw std::runtime_error("Runtime compilation failed");
   }
   for (uint32_t i = 0; i < nCompile; i++) {
-    const std::string fileBase = filename + "_" + std::to_string(i);
+    const std::string fileBase = std::format("{}_{}", filename, i);
     if (GetProcessingSettings().rtctech.runTest != 2) {
       void* lib = dlopen((fileBase + RTC_BIN_EXTENSION).c_str(), RTLD_NOW | RTLD_LOCAL);
       if (lib == nullptr) {
@@ -123,14 +123,14 @@ void GPUReconstructionCPUDevice::genAndLoadRTC()
   const bool perKernel = GetProcessingSettings().rtc.compilePerKernel;
   mInternals->rtcKernels.resize(GetNKernels());
   uint32_t j = 0;
-#define GPUCA_KRNL(x_class, ...)                                                                                                               \
-  if (GetKernelNum<GPUCA_M_KRNL_TEMPLATE(x_class)>() != j) {                                                                                   \
-    GPUFatal("kernel numbers out of sync");                                                                                                    \
-  }                                                                                                                                            \
-  mInternals->rtcKernels[j] = dlsym(mInternals->rtcLibraries[perKernel ? j : 0], GPUCA_M_STR(GPUCA_M_CAT(krnl_, GPUCA_M_KRNL_NAME(x_class)))); \
-  if (mInternals->rtcKernels[j] == nullptr && !kernelWithoutRTC(GetKernelName(j))) {                                                           \
-    GPUFatal("Error loading RTC kernel %s", GPUCA_M_STR(GPUCA_M_CAT(krnl_, GPUCA_M_KRNL_NAME(x_class))));                                      \
-  }                                                                                                                                            \
+#define GPUCA_KRNL(x_class, ...)                                                                                                                     \
+  if (GetKernelNum<GPUCA_M_KRNL_TEMPLATE(x_class)>() != j) {                                                                                         \
+    GPUFatal("kernel numbers out of sync");                                                                                                          \
+  }                                                                                                                                                  \
+  mInternals->rtcKernels[j] = dlsym(mInternals->rtcLibraries[perKernel ? j : 0].get(), GPUCA_M_STR(GPUCA_M_CAT(krnl_, GPUCA_M_KRNL_NAME(x_class)))); \
+  if (mInternals->rtcKernels[j] == nullptr && !kernelWithoutRTC(GetKernelName(j))) {                                                                 \
+    GPUFatal("Error loading RTC kernel %s", GPUCA_M_STR(GPUCA_M_CAT(krnl_, GPUCA_M_KRNL_NAME(x_class))));                                            \
+  }                                                                                                                                                  \
   j++;
 #include "GPUReconstructionKernelList.h"
 #undef GPUCA_KRNL
