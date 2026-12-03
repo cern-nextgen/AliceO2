@@ -13,11 +13,7 @@
 /// \author David Rohr
 
 // This file contains macros to generate all settings for the GPU Reconstruction.
-// Macros are used in the following places:
-// Create ConfigurableParam object for workflow.
-// Configure standalone benchmark.
-// Create plain-C struct for GPU code.
-// Create static constexpr with default values for GPU run time compilation
+// Macros are used in the following places: Create ConfigurableParam object for workflow, Configure standalone benchmark, Create plain-C struct for GPU code, Create static constexpr with default values for GPU run time compilation
 
 #include "GPUSettingsTypes.h"
 
@@ -104,7 +100,7 @@ AddOptionRTC(trackFitMinHitsMaxQPtIncrease, float, 0.2f, "", 0, "For the QPt-dep
 AddOptionRTC(rebuildTrackMaxSharedFraction, float, 0.1f, "", 0, "Max fraction of shared clusters for rebuilt tracks")
 AddOptionRTC(rebuildTrackMaxNonIntCov, float, 4.f, "", 0, "Max Err2 allowed for non-interpolated cluster attachment during rebuild")
 AddOptionRTC(followExtrapolationMaxCov, float, 4.f, "", 0, "Max Err2 for following (not during rebuild) the track beyond its ends for adjacent clusters")
-AddOptionRTC(followExtrapolationChi2Factor, float, 0.f, "", 0, "> 1: follow track once more after rebuild, sets factor by which chi2 window is reduced for marking adjcacent clusters")
+AddOptionRTC(followExtrapolationChi2Factor, float, 0.f, "", 0, "> 0: follow track once more after extrapolated rebuild to mark adjacent clusters, the chi2 of the cluster candidates is scaled by this factor (> 1 reduces the chi2 window)")
 AddOptionRTC(rebuildErrorWeightFactor, float, 5.f, "", 0, "Factor for the error (distance^2) of a cluster candidate in its hit weight 1 / (1 + factor * error) during rebuild")
 AddOptionRTC(maxSinPhiForFitUpdate, float, 0.9396926f, "", 0, "Max abs(sinPhi) of the track to update it with a cluster in the track fit)") // default sin(70 deg = 0.9396926
 AddOptionRTC(rebuildTrackMaxQPtDrift, float, 0.5f, "", 0, "Stop the track extrapolation during rebuild when QPt changed by more than this fraction of max(1, abs(QPt)) compared to before the extrapolation (0 = disabled)")
@@ -234,6 +230,7 @@ AddOptionRTC(fitInProjections, int8_t, -1, "", 0, "Fit in projection, -1 fits al
 AddOptionRTC(fitPropagateBzOnly, int8_t, -1, "", 0, "Propagate using Bz only for n passes")
 AddOptionRTC(useMatLUT, int8_t, 0, "", 0, "Use material lookup table for TPC refit")
 AddOptionRTC(trackingRefitGPUModel, int8_t, 1, "", 0, "Use GPU track model for the Global Track Refit")
+AddOption(trackingRefitO2Tracks, int8_t, 0, "", 0, "Run the Global Track Refit on the O2 output tracks (TrackTPC) of the merger instead of the merged GPU tracks")
 AddOptionRTC(enableCyclicGraphWorkarounds, int8_t, 0, "", 0, "Apply workarounds to avoid cyclic merge graphs, should not be needed")
 AddCustomCPP(void SetMinTrackPtB5(float v) { maxTrackQPtB5 = v > 0.001f ? (1.f / v) : (1.f / 0.001f); })
 AddSubConfig(GPUSettingsRecTPC, tpc)
@@ -357,7 +354,7 @@ BeginSubConfig(GPUSettingsProcessingDebug, debug, configStandalone.proc, "DEBUG"
 AddOption(memoryScalingFuzz, uint64_t, 0, "", 0, "Fuzz the memoryScalingFactor (0 disable, 1 enable, >1 set seed", def(1))
 AddOption(mergerMCLabels, bool, false, "", 0, "Create MC labels for merged tracks before refit for debugging")
 AddOption(mergerDumpTrackNCl, bool, false, "", 0, "Dump file with nCl per merged track fit")
-AddOption(tpcMergerFitOnCPUSingleThread, bool, false, "", 0, "Run the TPC merger kernels from the track fit on with 1 CPU thread, for ordered GPUCA_CADEBUG output (CPU only)")
+AddOption(tpcMergerFitOnCPUSingleThread, bool, false, "", 0, "Run the TPC merger kernels starting from the track fit with 1 CPU thread, for ordered GPUCA_CADEBUG output (CPU only)")
 AddHelp("help", 0)
 EndConfig()
 
@@ -378,8 +375,9 @@ AddOption(globalInitMutex, bool, false, "", 0, "Use global mutex to synchronize 
 AddOption(trdNCandidates, int32_t, 3, "", 0, "Number of branching track candidates for single input track during propagation")
 AddOption(trdTrackModelO2, bool, false, "", 0, "Use O2 track model instead of GPU track model for TRD tracking")
 AddOption(debugLevel, int32_t, -1, "debug", 'd', "Set debug level (-2 = silent, -1 = autoselect (-2 for O2, 0 for standalone))")
+AddOption(debugSilent, int32_t, 0, "", 0, "Silence many debug messages, but still run the debug path", def(1))
 AddOption(allocDebugLevel, int32_t, 0, "allocDebug", 0, "Some debug output for memory allocations (without messing with normal debug level)")
-AddOption(debugMask, uint32_t, (1 << 18) - 1, "debugMask", 0, "Mask for debug output dumps to file")
+AddOption(debugMask, uint32_t, ((1 << 18) - 1) | (1 << 24) | (1 << 25), "debugMask", 0, "Mask for debug output dumps to file")
 AddOption(debugLogSuffix, std::string, "", "debugSuffix", 0, "Suffix for debug log files with --debug 6")
 AddOption(debugDumpFinal, bool, false, "", 0, "When using --debug < 6, dump the final output")
 AddOption(debugDumpChecksum, bool, false, "", 0, "When using --debug 6 or debugDumpFinal, log only the checksum instead of writing the full dump to a file")
@@ -388,7 +386,7 @@ AddOption(debugCSV, std::string, "", "", 0, "CSV filename to append the benchmar
 AddOption(debugMarkdown, bool, false, "", 0, "Print the results of standalone benchmarks in markdown format")
 AddOption(serializeGPU, int8_t, 0, "", 0, "Synchronize after each kernel call (bit 1) and DMA transfer (bit 2) and identify failures")
 AddOption(recoTaskTiming, bool, 0, "", 0, "Perform summary timing after whole reconstruction tasks")
-AddOption(deterministicGPUReconstruction, int32_t, -1, "", 0, "Make CPU and GPU debug output comparable (sort / skip concurrent parts), -1 = automatic if debugLevel >= 6 or deterministic compile flag set", def(1))
+AddOption(deterministicGPUReconstruction, int32_t, -1, "", 0, "Make CPU and GPU debug output comparable (sort / skip concurrent parts), -1 = automatic if debugLevel >= 6, debugDumpFinal, or deterministic compile flag set", def(1))
 AddOption(showOutputStat, bool, false, "", 0, "Print some track output statistics")
 AddOption(runCompressionStatistics, int8_t, 0, "compressionStat", 0, "Run statistics and verification for cluster compression, 2 to dump clusters and entropy-reduced clusters to CSV", def(1))
 AddOption(resetTimers, int8_t, 1, "", 0, "Reset timers every event")
@@ -408,6 +406,7 @@ AddOption(ompThreads, int32_t, -1, "", 0, "Deprecated synonym for nHostThreads")
 AddOption(inKernelParallel, uint8_t, 2, "", 0, "Parallelize with multi-threading inside kernels on the host instead of over TPC sectors: 0 disable, 1 full and exclusive in-kernel parallelization, 2 for nested parallelization over TPC sectors (nTPCClustererLanes thread-groups) and inside kernels")
 AddOption(autoAdjustHostThreads, bool, true, "", 0, "Auto-adjust number of OMP threads, decreasing the number for small input data")
 AddOption(nStreams, int8_t, 8, "", 0, "Number of GPU streams / command queues")
+AddOption(nStreamsTPCSectorTracking, int8_t, 6, "", 0, "Number of GPU streams / command queues for TPC sector tracking, gets clamped to nStreams")
 AddOption(nTPCClustererLanes, int8_t, -1, "", 0, "Number of TPC clusterers that can run in parallel (-1 = autoset)")
 AddOption(overrideClusterizerFragmentLen, int32_t, -1, "", 0, "Force the cluster max fragment len to a certain value (-1 = autodetect)")
 AddOption(delayedOutput, bool, true, "", 0, "Delay output to be parallel to track fit")

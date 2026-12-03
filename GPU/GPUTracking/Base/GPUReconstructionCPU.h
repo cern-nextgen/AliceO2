@@ -73,8 +73,7 @@ class GPUReconstructionCPU : public GPUReconstructionProcessing::KernelInterface
   virtual void ReleaseEvent(deviceEvent ev) {}
   const void* HostPointer(const void* ptr) const;
   void* HostPointer(void* ptr) const { return const_cast<void*>(HostPointer(static_cast<const void*>(ptr))); }
-  std::unique_ptr<char[]> DeviceProcessorOnHostView(const krnlSetupTime& _xyz);
-  void runKernelOnHost(const int num, const void* args); // For the kernel specializations of a backend, e.g. with HostOnDeviceMemory
+  GPUConstantMem* DeviceProcessorOnHostView(const krnlSetupTime& _xyz, std::unique_ptr<char[]>& copy);
 
   size_t TransferMemoryResourceToGPU(GPUMemoryResource* res, int32_t stream = -1, deviceEvent* ev = nullptr, deviceEvent* evList = nullptr, int32_t nEvents = 1) { return TransferMemoryInternal(res, stream, ev, evList, nEvents, true, res->Ptr(), res->PtrDevice()); }
   size_t TransferMemoryResourceToHost(GPUMemoryResource* res, int32_t stream = -1, deviceEvent* ev = nullptr, deviceEvent* evList = nullptr, int32_t nEvents = 1) { return TransferMemoryInternal(res, stream, ev, evList, nEvents, false, res->PtrDevice(), res->Ptr()); }
@@ -108,13 +107,14 @@ class GPUReconstructionCPU : public GPUReconstructionProcessing::KernelInterface
   void runKernelInterface(krnlSetup&& setup, Args const&... args);
 
   struct debugWriter {
-    debugWriter(std::string filenameCSV, bool markdown, uint32_t statNEvents);
+    debugWriter(std::string filenameCSV, bool markdown, uint32_t statNEvents, bool silent);
     void header();
-    void row(char type, uint32_t count, std::string name, double gpu_time, double cpu_time, double total_time, std::size_t memSize, std::string nEventReport = "");
+    void row(char type, uint32_t count, const std::string& name, double gpu_time, double cpu_time, double total_time, std::size_t memSize, const std::string& nEventReport = "");
 
    private:
     std::ofstream streamCSV;
     bool mMarkdown;
+    bool mSilent;
     uint32_t mStatNEvents;
   };
 };

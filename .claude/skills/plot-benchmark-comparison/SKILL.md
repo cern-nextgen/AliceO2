@@ -7,24 +7,24 @@ Turn two commits' `standalone-benchmark.yml` artifacts into comparison bar chart
 
 ## 1. Get both commits' artifacts on disk
 
-Follow `fetch-benchmark-artifacts`'s own convention: artifacts live at `/shared/ci-artifacts/<short-sha>/`, one `<platform>-artifact/` subfolder per matrix GPU. **Delegate the download to the `ci-artifact-fetcher` subagent** for each commit that isn't already cached — check `ls /shared/ci-artifacts/<short-sha>/` first, since a prior fetch (by anyone, for any reason) is reusable. Resolve "latest push" / "the last run on branch X" the same way that skill does: `gh run list --workflow=standalone-benchmark.yml --branch <branch> --limit 5`, then confirm the run's `headSha` actually matches the commit you think it does before treating it as current — PR branches in this repo get cherry-picked onto a separate CI branch (e.g. `ngt-ci-pipeline` or `extrapolation-tracking`), so the commit with CI results often isn't the one checked out locally; match by commit message/diff, not by hash equality, when that happens.
+Follow `fetch-benchmark-artifacts`'s own convention: artifacts live at `/shared/ci-artifacts/<platform>-<commit>/`, one folder per matrix GPU and benchmarked commit. **Delegate the download to the `ci-artifact-fetcher` subagent** for each commit that isn't already cached — check `ls -d /shared/ci-artifacts/*-<short-sha>*` first, since a prior fetch (by anyone, for any reason) is reusable. Resolve "latest push" / "the last run on branch X" the same way that skill does: `gh run list --workflow=standalone-benchmark.yml --branch <branch> --limit 5`, then confirm the run's `headSha` actually matches the commit you think it does before treating it as current — PR branches in this repo get cherry-picked onto a separate CI branch (e.g. `ngt-ci-pipeline` or `extrapolation-tracking`), so the commit with CI results often isn't the one checked out locally; match by commit message/diff, not by hash equality, when that happens.
 
-You need two such directories: a baseline and a latest. If the user only names one commit ("plot the latest push"), ask what to compare it against, or use the branch's previous benchmarked commit if that's clear from context.
+You need two commits: a baseline and a latest. If the user only names one commit ("plot the latest push"), ask what to compare it against, or use the branch's previous benchmarked commit if that's clear from context.
 
 ## 2. Pin down the exact metric name(s)
 
 The script matches the `name` column of `summary_standalone_<platform>.csv` **exactly** — case and punctuation included (e.g. `TPC Sector Tracking (Tasks)` has a space and parentheses; `GPUTPCTrackletSelector` is one word, no spaces). If the user's wording doesn't look like it could be a literal row name, grep one platform's summary CSV first to get the exact string, rather than guessing and having the script silently skip it:
 
 ```
-grep -i "<rough name>" /shared/ci-artifacts/<short-sha>/nvidia-h100-artifact/summary_standalone_nvidia-h100.csv
+grep -i "<rough name>" /shared/ci-artifacts/nvidia-h100-<short-sha>*/summary_standalone_nvidia-h100.csv
 ```
 
 ## 3. Run the script
 
 ```
 python3 .claude/skills/plot-benchmark-comparison/scripts/plot_benchmark_comparison.py \
-  --baseline /shared/ci-artifacts/<baseline-sha> --baseline-label <baseline-sha> \
-  --latest   /shared/ci-artifacts/<latest-sha>   --latest-label   <latest-sha> \
+  --baseline <baseline-sha> --baseline-label <baseline-sha> \
+  --latest   <latest-sha>   --latest-label   <latest-sha> \
   --metrics "GPUTPCExtrapolationTracking,GPUTPCTrackletSelector,TPC Sector Tracking (Tasks),Wall" \
   --out-dir <output-dir>
 ```

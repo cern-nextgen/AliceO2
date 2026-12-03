@@ -124,16 +124,16 @@ void GPUDisplay::buildConfigQtGUI()
   for (uint32_t i = 0; i < mConfig.filterMacros.size(); i++) {
     std::string name = mConfig.filterMacros[i];
     std::erase_if(name, [](char c) { return c == '\n' || c == '\r'; });
-    filterChoices.emplace_back(std::to_string(i + 1) + ": " + name.substr(0, 16), (int64_t)(i + 1));
+    filterChoices.emplace_back(std::format("{}: {}", i + 1, name.substr(0, 16)), (int64_t)(i + 1));
   }
-  filterChoices.emplace_back(std::to_string(mConfig.filterMacros.size() + 1) + ": Custom Macro", (int64_t)(mConfig.filterMacros.size() + 1));
+  filterChoices.emplace_back(std::format("{}: Custom Macro", mConfig.filterMacros.size() + 1), (int64_t)(mConfig.filterMacros.size() + 1));
   mFrontend->add_gui_binding(
     GUI_LAMBDA("TPC", mCfgH, drawTPCTracks, GUI_CHECKBOX),
     GUI_LAMBDA("TRD", mCfgH, drawTRDTracks, GUI_CHECKBOX),
     GUI_LAMBDA("TOF", mCfgH, drawTOFTracks, GUI_CHECKBOX),
     GUI_LAMBDA("ITS", mCfgH, drawITSTracks, GUI_CHECKBOX),
     GUI_LAMBDA("", mCfgH, drawTracksAndFilter, GUI_RADIO_BUTTONS({"AND", 1}, {"OR", 0})),
-    GUI_LAMBDA("Filter Macro", mCfgH, trackFilter, guiType(GPUDisplayGUIChannel::ElementType::DROPDOWN, filterChoices)),
+    GUI_LAMBDA("Filter Macro", mCfgH, trackFilter, guiType(GPUDisplayGUIChannel::ElementType::DROPDOWN, std::move(filterChoices))),
     GUI_LAMBDA("Custom Macro", mCfgO, filterMacroCustom, GUI_TEXTEDIT(1), { // ROOT macro code, reload and apply the custom filter if selected, the change is not visible in the config structs
       guiAssign(val, guiVal);
       if ((uint32_t)mCfgH.trackFilter == mConfig.filterMacros.size() + 1) {
