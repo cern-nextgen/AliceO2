@@ -12,15 +12,17 @@ parser.add_argument('-c', '--current', required=True, help='Current CSV file')
 parser.add_argument('--alpha', type=float, default=0.05, help='Significance level (default 0.05 -> 95%% CI)')
 args = parser.parse_args()
 
-def get_dict(csv_filename):
+def get_2d_list(csv_filename):
   with open(csv_filename) as csv_file:
     csv_reader = csv.reader(csv_file)
     next(csv_reader)
     return [[str(name), float(mean), float(stdev), int(count), int(runs)] for name, mean, stdev, count, runs in csv_reader]
 
-dict_baseline = get_dict(args.baseline)
-dict_current = get_dict(args.current)
-all_names = [name for name in dict_baseline] + [name for name in dict_current if name not in dict_baseline]
+table_baseline = get_2d_list(args.baseline)
+table_current = get_2d_list(args.current)
+dict_baseline = {row[0]: row[1:] for row in table_baseline}
+dict_current = {row[0]: row[1:] for row in table_current}
+all_names = [row[0] for row in table_baseline] + [name for name in dict_current if name not in dict_baseline]
 
 def welch(x, sx, m, y, sy, n):
   """Welch's t-test for difference of means d = x - y.
