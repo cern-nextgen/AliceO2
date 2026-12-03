@@ -17,10 +17,12 @@
 #include "GPUMemorySizeScalers.h"
 #include "GPUConstantMem.h"
 #include "GPUTPCClusterFilter.h"
+#include "utils/unique_file.h"
 #include <map>
 #include <memory>
 #include <string>
 #include <numeric>
+#include <format>
 
 #ifdef GPUCA_TRACKLET_CONSTRUCTOR_DO_PROFILE
 #include "bitmapfile.h"
@@ -48,8 +50,8 @@ int32_t GPUChainTracking::DoProfile()
   std::unique_ptr<char[]> stageAtSync{new char[PROFILE_MAX_SIZE]};
   mRec->GPUMemCpy(stageAtSync.get(), processorsShadow()->tpcTrackers[0].mStageAtSync, PROFILE_MAX_SIZE, -1, false);
 
-  FILE* fp = fopen("profile.txt", "w+");
-  FILE* fp2 = fopen("profile.bmp", "w+b");
+  unique_file file(fopen("profile.txt", "w+")), file2(fopen("profile.bmp", "w+b"));
+  FILE *fp = file.get(), *fp2 = file2.get();
 
   const int32_t bmpheight = 8192;
   BITMAPFILEHEADER bmpFH;
@@ -106,8 +108,6 @@ int32_t GPUChainTracking::DoProfile()
     // if (nEmptySync == GPUCA_SCHED_ROW_STEP + 2) break;
   }
 
-  fclose(fp);
-  fclose(fp2);
 #endif
   return 0;
 }
@@ -246,7 +246,7 @@ void GPUChainTracking::PrintOutputStat()
     nCompressedClusters = c.nAttachedClusters + c.nUnattachedClusters;
   }
 
-  char trdText[1024] = "";
+  std::string trdText;
   if (GetRecoSteps() & gpudatatypes::RecoStep::TRDTracking) {
     int32_t nTRDTracks = 0;
     int32_t nTRDTracklets = 0;
@@ -261,15 +261,28 @@ void GPUChainTracking::PrintOutputStat()
         nTRDTracks += trk.getNtracklets() != 0;
       }
     }
-    snprintf(trdText, 1024, " - TRD Tracker reconstructed %d tracks (%d tracklets)", nTRDTracks, nTRDTracklets);
+    trdText = std::format(" - TRD Tracker reconstructed {} tracks ({} tracklets)", nTRDTracks, nTRDTracklets);
   }
-  GPUInfo("Output Tracks (%s): %d - Clusters: %d / %d / %d / %d / %d (attached / total / compressed / fitted / adjacent)%s", outputType, nTracks, nAttachedClusters, nCls, nCompressedClusters, nAttachedClustersFitted, nAdjacentClusters, trdText);
+  GPUInfo("Output Tracks (%s): %d - Clusters: %d / %d / %d / %d / %d (attached / total / compressed / fitted / adjacent)%s", outputType, nTracks, nAttachedClusters, nCls, nCompressedClusters, nAttachedClustersFitted, nAdjacentClusters, trdText.c_str());
+}
+
+void GPUChainTracking::DumpOccupancyMap(std::ostream& out)
+{
+  const uint32_t* map = mInputsHost->mTPCClusterOccupancyMap;
+  out << std::format("\nTPC Occupancy Map: total {}, bins {}, average {}, entries {}\n", map[0], map[1] >> 16, map[1] & 0xFFFF, mInputsHost->mTPCClusterOccupancyMapSize);
+  for (uint32_t i = 0; i < mInputsHost->mTPCClusterOccupancyMapSize; i++) {
+    out << map[2 + i] << (i % 100 == 99 ? "\n" : " ");
+  }
+  out << "\n";
 }
 
 void GPUChainTracking::DumpFinalOutput()
 {
   std::ostream& out = *mDebugFile;
   out << "\n\nFinal Output\n";
+  if (mSubOutputControls[GPUTrackingOutputs::getIndex(&GPUTrackingOutputs::tpcOccupancyMap)] && mInputsHost->mTPCClusterOccupancyMap) {
+    DumpOccupancyMap(out);
+  }
   if (mIOPtrs.clustersNative) {
     DumpClusters(out, mIOPtrs.clustersNative);
   }
@@ -385,7 +398,7 @@ void GPUChainTracking::DumpClusters(std::ostream& out, const o2::tpc::ClusterNat
       out << "  Row: " << i << ": " << clusters->nClusters[iSec][i] << " clusters:\n";
       for (uint32_t j = 0; j < clusters->nClusters[iSec][i]; j++) {
         const auto& cl = clusters->clusters[iSec][i][j];
-        out << "    " << std::hex << cl.timeFlagsPacked << std::dec << " " << cl.padPacked << " " << int32_t{cl.sigmaTimePacked} << " " << int32_t{cl.sigmaPadPacked} << " " << cl.qMax << " " << cl.qTotPacked << "\n";
+        out << std::format("    {:x} {} {} {} {} {}\n", cl.timeFlagsPacked, cl.padPacked, cl.sigmaTimePacked, cl.sigmaPadPacked, cl.qMax, cl.qTotPacked);
       }
     }
   }
@@ -464,13 +477,12 @@ void GPUChainTracking::DoDebugMergerNClDump(const GPUTPCGMMerger& merger)
     if (GetRecoStepsGPU() & RecoStep::TPCMerging) {
       SynchronizeGPU();
     }
-    FILE* fout = fopen("merger_tracks_ncl.txt", "w+");
-    if (fout == nullptr) {
+    unique_file fout(fopen("merger_tracks_ncl.txt", "w+"));
+    if (!fout) {
       throw std::runtime_error("Error Opening Debug File");
     }
     for (int32_t i = 0; i < merger.NMergedTracks(); i++) {
-      fprintf(fout, "Track %7d NCl %5u\n", i, merger.MergedTracks()[i].OK() ? merger.MergedTracks()[i].NClustersFitted() : 0u);
+      fprintf(fout.get(), "Track %7d NCl %5u\n", i, merger.MergedTracks()[i].OK() ? merger.MergedTracks()[i].NClustersFitted() : 0u);
     }
-    fclose(fout);
   }
 }

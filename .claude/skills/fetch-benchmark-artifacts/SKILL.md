@@ -3,9 +3,9 @@ name: fetch-benchmark-artifacts
 description: Fetch and interpret the CI artifacts produced by .github/workflows/standalone-benchmark.yml (the GPU/CPU standalone track-reconstruction benchmark matrix: cpu, nvidia-h100, nvidia-rtx6000, nvidia-l40s, amd-mi300x, amd-w7900). Use this whenever the user wants to check a benchmark run's results, look at profiler/occupancy/PMC data from CI, compare a run against a baseline, or asks something like "what happened in the last benchmark run", "pull the ncu/rocprofv3 results from CI", or "did the GPU occupancy change in that run" — even if they don't name the workflow file directly.
 ---
 
-Fetch the artifacts GitHub Actions produced for a run of `standalone-benchmark.yml`, then read the *profiler* data inside them — not just the overall runtime. A separate workflow, `standalone-comparison.yml`, can already print a timing-only baseline-vs-current summary table to the GitHub Actions step summary (dispatch it with `baseline_ref`/`current_ref` branch names); the reason to reach for this skill instead is everything that table doesn't show: per-kernel occupancy, register pressure, warp/wavefront activity, memory-unit stalls, and the raw `.ncu-rep`/`.nsys-rep`/`.pftrace`/`.perf.data` traces.
+Fetch the artifacts GitHub Actions produced for a run of `standalone-benchmark.yml`, then read the *profiler* data inside them — not just the overall runtime. A separate workflow, `standalone-comparison.yml`, can already print a timing-only baseline-vs-current summary table to the GitHub Actions step summary (dispatch it with `baseline_run_id`/`current_run_id`); the reason to reach for this skill instead is everything that table doesn't show: per-kernel occupancy, register pressure, warp/wavefront activity, memory-unit stalls, and the raw `.ncu-rep`/`.nsys-rep`/`.pftrace`/`.perf.data` traces.
 
-**Steps 1-3 (find/download) are owned by the `ci-artifact-fetcher` subagent** — it downloads into `/shared/ci-artifacts/<short-sha>/` instead of an arbitrary dest-dir, and caches by commit. Delegate to that agent to get artifacts onto disk; don't run steps 1-3 yourself from the main thread or another agent. Steps 4-5 (knowing the file shapes, interpreting them) are for whoever reads the files afterward — that part isn't the fetcher agent's job.
+**Steps 1-3 (find/download) are owned by the `ci-artifact-fetcher` subagent** — it downloads into `/shared/ci-artifacts/<platform>-<commit>/` instead of an arbitrary dest-dir, and caches these folders. Delegate to that agent to get artifacts onto disk; don't run steps 1-3 yourself from the main thread or another agent. Steps 4-5 (knowing the file shapes, interpreting them) are for whoever reads the files afterward — that part isn't the fetcher agent's job.
 
 ## 1. Check `gh` is available and authenticated
 
@@ -30,7 +30,7 @@ Default to the most recent run unless the user names a specific run ID, branch, 
 gh run download <run-id> -D <dest-dir>
 ```
 
-This creates one subdirectory per artifact bundle inside `<dest-dir>`, named `<matrix-name>-artifact/` (e.g. `nvidia-h100-artifact/`, `amd-mi300x-artifact/`). If the user only cares about one platform, you can still download everything (it's cheap) and just read the one subdirectory you need — `gh run download` doesn't offer fine-grained filtering by artifact name before downloading.
+This creates one subdirectory per artifact bundle inside `<dest-dir>`, named `<matrix-name>-<commit>/` after the benchmarked commit (older runs: `<matrix-name>-artifact/`). If the user only cares about one platform, you can still download everything (it's cheap) and just read the one subdirectory you need — `gh run download` doesn't offer fine-grained filtering by artifact name before downloading.
 
 ## 4. Know what's inside each bundle, because the shape differs by platform
 

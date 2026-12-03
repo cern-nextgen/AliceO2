@@ -97,6 +97,7 @@ class GPUChainTracking : public GPUChain
   int32_t DoQueuedUpdates(int32_t stream, bool updateSlave = true); // Forces doing queue calib updates, don't call when you are not sure you are allowed to do so!
   bool QARanForTF() const { return mFractionalQAEnabled; }
   static void ApplySyncSettings(GPUSettingsProcessing& proc, GPUSettingsRec& rec, gpudatatypes::RecoStepField& steps, bool syncMode, bool asyncMode, int32_t dEdxMode = -2);
+  static uint32_t StreamForSector(uint32_t sector, const GPUReconstruction* rec);
 
   // Structures for input and output data
   GPUTrackingInOutPointers& mIOPtrs;
@@ -203,7 +204,7 @@ class GPUChainTracking : public GPUChain
   void SetCalibObjects(const GPUCalibObjects& obj);
   void SetUpdateCalibObjects(const GPUCalibObjectsConst& obj, const GPUNewCalibValues& vals);
   void SetSubOutputControl(int32_t i, GPUOutputControl* v) { mSubOutputControls[i] = v; }
-  void SetFinalInputCallback(std::function<int32_t()> v) { mWaitForFinalInputs = v; }
+  void SetFinalInputCallback(std::function<int32_t()> v) { mWaitForFinalInputs = std::move(v); }
 
   const GPUSettingsDisplay* mConfigDisplay = nullptr; // Abstract pointer to Standalone Display Configuration Structure
   const GPUSettingsQA* mConfigQA = nullptr;           // Abstract pointer to Standalone QA Configuration Structure
@@ -225,6 +226,7 @@ class GPUChainTracking : public GPUChain
   struct eventStruct // Must consist only of void* ptr that will hold the GPU event ptrs!
   {
     deviceEvent sector[NSECTORS];
+    deviceEvent extrapolationTrackingDone[NSECTORS];
     deviceEvent stream[constants::GPU_MAX_STREAMS];
     deviceEvent init;
     deviceEvent single;
@@ -239,8 +241,6 @@ class GPUChainTracking : public GPUChain
 
   GPUChainTracking(GPUReconstruction* rec, uint32_t maxTPCHits = constants::GPU_MEM_MAX_TPC_CLUSTERS, uint32_t maxTRDTracklets = constants::GPU_MEM_MAX_TRD_TRACKLETS);
 
-  int32_t ExtrapolationTracking(uint32_t iSector, bool blocking);
-
   int32_t PrepareProfile();
   int32_t DoProfile();
   void PrintMemoryRelations();
@@ -250,6 +250,7 @@ class GPUChainTracking : public GPUChain
   void PrintOutputStat();
   void DumpFinalOutput();
   static void DumpClusters(std::ostream& out, const o2::tpc::ClusterNativeAccess* clusters);
+  void DumpOccupancyMap(std::ostream& out);
   static void DebugSortCompressedClusters(o2::tpc::CompressedClustersFlat* cls);
   void DoDebugRawDump();
 
@@ -301,8 +302,6 @@ class GPUChainTracking : public GPUChain
 
   // Synchronization and Locks
   eventStruct* mEvents = nullptr;
-  std::array<int8_t, NSECTORS> mExtrapolationTrackingDone;
-
   std::vector<outputQueueEntry> mOutputQueue;
 
  private:
@@ -327,7 +326,6 @@ class GPUChainTracking : public GPUChain
   void SortClusters(bool buildNativeGPU, bool propagateMCLabels, o2::tpc::ClusterNativeAccess* clusterAccess, o2::tpc::ClusterNative* clusters);
   template <int32_t I>
   int32_t RunTRDTrackingInternal();
-  uint32_t StreamForSector(uint32_t sector) const;
 
   // Debug
   void DoDebugMergerNClDump(const GPUTPCGMMerger& merger);

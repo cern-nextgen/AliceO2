@@ -64,6 +64,7 @@ class GPUQA
 
 #include "GPUTPCDef.h"
 #include "GPUDataTypesIO.h"
+#include "utils/unique_file.h"
 #include <cstdio>
 #include <cmath>
 #include <vector>
@@ -171,7 +172,7 @@ class GPUQA
   void ChangePadTitleSize(TPad* p, float size);
   void DrawHisto(TH1* histo, char* filename, char* options);
   void doPerfFigure(float x, float y, float size);
-  void GetName(char* fname, int32_t k, bool noDash = false);
+  std::string GetName(int32_t k, bool noDash = false);
   template <class T>
   T* GetHist(T*& ee, std::vector<std::unique_ptr<TFile>>& tin, int32_t k, int32_t nNewInput);
 
@@ -365,7 +366,7 @@ class GPUQA
   int32_t mMCTrackMin = -1, mMCTrackMax = -1;
 
   const o2::tpc::ClusterNativeAccess* mClNative = nullptr;
-  FILE* mTextDump = nullptr;
+  unique_file mTextDump;
 };
 
 inline bool GPUQA::SuppressTrack(int32_t iTrack) const { return (mConfig.matchMCLabels.size() && !mGoodTracks[mNEvents][iTrack]); }

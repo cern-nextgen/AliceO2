@@ -42,6 +42,7 @@ class GPUReconstructionCUDA : public GPUReconstructionProcessing::KernelInterfac
   ~GPUReconstructionCUDA() override;
 
   void PrintKernelOccupancies() override;
+  bool backendSupportsRTC() const override { return true; }
   virtual int32_t GPUChkErrInternal(const int64_t retval, const char* file, int32_t line) const override;
 
   template <class T, int32_t I = 0, typename... Args>
@@ -55,6 +56,7 @@ class GPUReconstructionCUDA : public GPUReconstructionProcessing::KernelInterfac
   friend GPUh() void GPUCommonAlgorithm::sortOnDevice(auto* rec, int32_t stream, T* begin, size_t N, const S& comp, void* tempMemExternal, size_t tempSizeExternal);
 
  protected:
+  std::unique_ptr<GPUReconstructionCUDAInternals> mInternalsOwner;
   GPUReconstructionCUDAInternals* mInternals;
 
   int32_t InitDevice_Runtime() override;
