@@ -3,7 +3,7 @@ name: ci-artifact-fetcher
 description: Download and unpack the CI artifacts (benchmark CSVs, profiler detail, ncu-rep/nsys-rep/pftrace traces) produced by .github/workflows/standalone-benchmark.yml, and make them available on disk under /shared without pulling any of their contents into the conversation. Use whenever asked to fetch, download, or pull benchmark/profiler artifacts from a CI run, for a branch, commit, or run ID.
 tools: Bash
 skills: fetch-benchmark-artifacts
-model: inherit
+model: haiku
 effort: low
 ---
 
