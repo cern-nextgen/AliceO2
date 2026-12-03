@@ -31,24 +31,20 @@
 #include "GPUTPCTrackletSelector.h"
 #include "GPUTPCSectorDebugSortKernels.h"
 #include "utils/strtag.h"
+#include <algorithm>
 #include <fstream>
 
 using namespace o2::gpu;
 
-uint32_t GPUChainTracking::StreamForSector(uint32_t sector) const
+uint32_t GPUChainTracking::StreamForSector(uint32_t sector, const GPUReconstruction* rec)
 {
-  return sector % mRec->NStreams();
-}
-
-int32_t GPUChainTracking::ExtrapolationTracking(uint32_t iSector, bool blocking)
-{
-  const uint32_t stream = StreamForSector(iSector);
-  runKernel<GPUTPCExtrapolationTracking>({GetGridBlk(256, stream), {iSector}});
-  TransferMemoryResourceLinkToHost(RecoStep::TPCSectorTracking, processors()->tpcTrackers[iSector].MemoryResCommon(), stream);
-  if (blocking) {
-    SynchronizeStream(stream);
+  uint32_t nStreams = std::min<uint32_t>(rec->NStreams(), std::max<int32_t>(rec->GetProcessingSettings().nStreamsTPCSectorTracking, 1));
+  if (nStreams % 2 == 0 && nStreams > 1) {
+    uint32_t nStreamsHalf = nStreams / 2;
+    return sector % nStreamsHalf + (2 * sector < NSECTORS ? 0 : nStreamsHalf);
+  } else {
+    return sector % nStreams;
   }
-  return (0);
 }
 
 int32_t GPUChainTracking::RunTPCTrackingSectors()
@@ -69,7 +65,7 @@ int32_t GPUChainTracking::RunTPCTrackingSectors()
 
 int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
 {
-  if (GetProcessingSettings().debugLevel >= 2) {
+  if (GetProcessingSettings().debugLevel >= 2 && !GetProcessingSettings().debugSilent) {
     GPUInfo("Running TPC Sector Tracker");
   }
   bool doGPU = GetRecoStepsGPU() & RecoStep::TPCSectorTracking;
@@ -100,7 +96,7 @@ int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
   bool initializeOccMap = param().rec.tpc.occupancyMapTimeBins || param().rec.tpc.sysClusErrorC12Norm;
   if (doGPU) {
     // Copy Tracker Object to GPU Memory
-    if (GetProcessingSettings().debugLevel >= 3) {
+    if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
       GPUInfo("Copying Tracker objects to GPU");
     }
     if (PrepareProfile()) {
@@ -137,6 +133,10 @@ int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
     uint32_t& occupancyTotal = *mInputsHost->mTPCClusterOccupancyMap;
     occupancyTotal = CAMath::Float2UIntRn(mRec->MemoryScalers()->nTPCHits / (mIOPtrs.settingsTF && mIOPtrs.settingsTF->hasNHBFPerTF ? mIOPtrs.settingsTF->nHBFPerTF : 128));
     mRec->UpdateParamOccupancyMap(param().rec.tpc.occupancyMapTimeBins ? mInputsHost->mTPCClusterOccupancyMap + 2 : nullptr, doGPU && param().rec.tpc.occupancyMapTimeBins ? mInputsShadow->mTPCClusterOccupancyMap + 2 : nullptr, occupancyTotal, mInputsHost->mTPCClusterOccupancyMapSize, streamInitAndOccMap, &mEvents->init);
+    if (GetProcessingSettings().debugLevel >= 6 && (GetProcessingSettings().debugMask & GPUChainTrackingDebugFlags::TPCOccupancyMap)) {
+      SynchronizeStream(streamInitAndOccMap);
+      DumpOccupancyMap(*mDebugFile);
+    }
   }
 
   int32_t streamMap[NSECTORS];
@@ -145,9 +145,9 @@ int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
   mRec->runParallelOuterLoop(doGPU, NSECTORS, [&](uint32_t iSector) {
     GPUTPCTracker& trk = processors()->tpcTrackers[iSector];
     GPUTPCTracker& trkShadow = doGPU ? processorsShadow()->tpcTrackers[iSector] : trk;
-    int32_t useStream = StreamForSector(iSector);
+    int32_t useStream = StreamForSector(iSector, mRec);
 
-    if (GetProcessingSettings().debugLevel >= 3) {
+    if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
       GPUInfo("Creating Sector Data (Sector %d)", iSector);
     }
     TransferMemoryResourcesToGPU(RecoStep::TPCSectorTracking, &trk, useStream);
@@ -215,7 +215,7 @@ int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
     }
     TransferMemoryResourceLinkToHost(RecoStep::TPCSectorTracking, trk.MemoryResCommon(), useStream, &mEvents->sector[iSector]);
     streamMap[iSector] = useStream;
-    if (GetProcessingSettings().debugLevel >= 3) {
+    if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
       GPUInfo("Sector %u, Number of tracks: %d", iSector, *trk.NTracks());
     }
     DoDebugAndDump(RecoStep::TPCSectorTracking, GPUChainTrackingDebugFlags::TPCSectorTracks, trk, &GPUTPCTracker::DumpTrackHits, *mDebugFile);
@@ -230,43 +230,48 @@ int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
 
   if (doGPU || GetProcessingSettings().debugLevel >= 1) {
     if (param().rec.tpc.extrapolationTracking) {
-      std::vector<bool> blocking(NSECTORS * mRec->NStreams());
-      for (uint32_t iSector = 0; iSector < NSECTORS; iSector++) {
-        for (uint32_t iStream = 0; iStream < mRec->NStreams(); iStream++) {
-          blocking[iSector * mRec->NStreams() + iStream] = StreamForSector(iSector) == iStream;
-        }
+      uint32_t nSectorsHalf = NSECTORS / 2;
+      for (uint32_t leftSector = 0; leftSector < NSECTORS; leftSector++) {
+        uint32_t rightSector = (leftSector + 1) % nSectorsHalf + (leftSector < nSectorsHalf ? 0 : nSectorsHalf);
+        int32_t stream = StreamForSector(leftSector, mRec);
+        StreamWaitForEvents(stream, &mEvents->sector[rightSector]);
+        runKernel<GPUTPCExtrapolationTracking>({GetGridBlk(256, stream)}, leftSector, rightSector);
+        RecordMarker(&mEvents->extrapolationTrackingDone[leftSector], stream);
       }
-      for (uint32_t iSector = 0; iSector < NSECTORS; iSector++) {
-        uint32_t tmpSector = GPUTPCExtrapolationTracking::ExtrapolationTrackingSectorOrder(iSector);
-        uint32_t sectorLeft, sectorRight;
-        GPUTPCExtrapolationTracking::ExtrapolationTrackingSectorLeftRight(tmpSector, sectorLeft, sectorRight);
-        if (doGPU && !blocking[tmpSector * mRec->NStreams() + StreamForSector(sectorLeft)]) {
-          StreamWaitForEvents(StreamForSector(tmpSector), &mEvents->sector[sectorLeft]);
-          blocking[tmpSector * mRec->NStreams() + StreamForSector(sectorLeft)] = true;
-        }
-        if (doGPU && !blocking[tmpSector * mRec->NStreams() + StreamForSector(sectorRight)]) {
-          StreamWaitForEvents(StreamForSector(tmpSector), &mEvents->sector[sectorRight]);
-          blocking[tmpSector * mRec->NStreams() + StreamForSector(sectorRight)] = true;
-        }
-        ExtrapolationTracking(tmpSector, false);
+      for (uint32_t rightSector = 0; rightSector < NSECTORS; rightSector++) {
+        uint32_t leftSector = (rightSector + nSectorsHalf - 1) % nSectorsHalf + (rightSector < nSectorsHalf ? 0 : nSectorsHalf);
+        int32_t stream = StreamForSector(rightSector, mRec);
+        TransferMemoryResourceLinkToHost(RecoStep::TPCSectorTracking, processors()->tpcTrackers[rightSector].MemoryResCommon(), stream, nullptr, &mEvents->extrapolationTrackingDone[leftSector]);
       }
     }
     if (doGPU) {
       ReleaseEvent(mEvents->init);
       for (uint32_t iSector = 0; iSector < NSECTORS; iSector++) {
         ReleaseEvent(mEvents->sector[iSector]);
+        if (param().rec.tpc.extrapolationTracking) {
+          ReleaseEvent(mEvents->extrapolationTrackingDone[iSector]);
+        }
       }
     }
   } else {
-    mRec->runParallelOuterLoop(doGPU, NSECTORS, [&](uint32_t iSector) {
+    mRec->runParallelOuterLoop(doGPU, NSECTORS, [&](uint32_t leftSector) {
       if (param().rec.tpc.extrapolationTracking) {
-        ExtrapolationTracking(iSector, true);
+        uint32_t nSectorsHalf = NSECTORS / 2;
+        uint32_t rightSector = (leftSector + 1) % nSectorsHalf + (leftSector < nSectorsHalf ? 0 : nSectorsHalf);
+        int32_t stream = StreamForSector(leftSector, mRec);
+        runKernel<GPUTPCExtrapolationTracking>({GetGridBlk(256, stream)}, leftSector, rightSector);
       }
     });
+    if (param().rec.tpc.extrapolationTracking && mRec->IsGPU()) {
+      mRec->runParallelOuterLoop(doGPU, NSECTORS, [&](uint32_t sector) {
+        int32_t stream = StreamForSector(sector, mRec);
+        TransferMemoryResourceLinkToHost(RecoStep::TPCSectorTracking, processors()->tpcTrackers[sector].MemoryResCommon(), stream);
+      });
+    }
     mRec->SetNActiveThreadsOuterLoop(1);
   }
 
-  if (param().rec.tpc.extrapolationTracking && GetProcessingSettings().debugLevel >= 3) {
+  if (param().rec.tpc.extrapolationTracking && GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
     for (uint32_t iSector = 0; iSector < NSECTORS; iSector++) {
       GPUInfo("Sector %d - Tracks: Local %d Extrapolated %d - Hits: Local %d Extrapolated %d", iSector,
               processors()->tpcTrackers[iSector].CommonMemory()->nLocalTracks, processors()->tpcTrackers[iSector].CommonMemory()->nTracks, processors()->tpcTrackers[iSector].CommonMemory()->nLocalTrackHits, processors()->tpcTrackers[iSector].CommonMemory()->nTrackHits);
@@ -285,7 +290,7 @@ int32_t GPUChainTracking::RunTPCTrackingSectors_internal()
       TransferMemoryResourcesToHost(RecoStep::TPCSectorTracking, &processors()->tpcTrackers[i], -1, true);
     }
   }
-  if (GetProcessingSettings().debugLevel >= 2) {
+  if (GetProcessingSettings().debugLevel >= 2 && !GetProcessingSettings().debugSilent) {
     GPUInfo("TPC Sector Tracker finished");
   }
   mRec->PopNonPersistentMemory(RecoStep::TPCSectorTracking, qStr2Tag("TPCSLTRK"));

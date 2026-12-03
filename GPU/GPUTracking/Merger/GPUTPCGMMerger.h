@@ -79,7 +79,7 @@ class GPUTPCGMMerger : public GPUProcessor
     GPUAtomic(uint32_t) nRebuildTrackRow;
     GPUAtomic(uint32_t) nO2Tracks;
     GPUAtomic(uint32_t) nO2ClusRefs;
-    GPUAtomic(uint32_t) tmpCounter[2 * NSECTORS];
+    alignas(16) GPUAtomic(uint32_t) tmpCounter[2 * NSECTORS]; // cleared with GPUMemClean16, which needs 16-byte alignment
     GPUAtomic(uint32_t) nLooperMatchCandidates;
   };
 
@@ -87,6 +87,7 @@ class GPUTPCGMMerger : public GPUProcessor
     uint32_t id;
     uint8_t row;
     uint8_t sector;
+    uint16_t idx; // Position in the track before sorting
   };
 
   struct trackRebuildHelperCandidate;
@@ -147,15 +148,15 @@ class GPUTPCGMMerger : public GPUProcessor
   GPUdi() trackRebuildHelperRow& TrackRebuildHelperRow(int32_t iTrk, uint32_t row) const;
   GPUdi() bool RebuildRowInRange(int32_t iTrk, uint32_t row) const;
   // Variants for the fit: use the temporary rows of the track if tmpRows is set (only with GPUCA_PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY == 2)
-  template <class T> // T = GPUTPCGMMergerRebuildTmp, template only to discard the code if it is empty
+  template <class T>
   GPUdi() trackRebuildHelperCandidate* ClusterCandidates(int32_t iTrk, uint32_t row, T* tmpRows) const;
-  template <class T> // T = GPUTPCGMMergerRebuildTmp, template only to discard the code if it is empty
+  template <class T>
   GPUdi() trackRebuildHelperRow& TrackRebuildHelperRow(int32_t iTrk, uint32_t row, T* tmpRows) const;
-  template <class T> // T = GPUTPCGMMergerRebuildTmp, template only to discard the code if it is empty
+  template <class T>
   GPUdi() bool RebuildRowInRange(int32_t iTrk, uint32_t row, T* tmpRows) const;
-  template <class T> // T = GPUTPCGMMergerRebuildTmp, template only to discard the code if it is empty
+  template <class T>
   GPUdi() void ClearRebuildTmpRows(int32_t iTrk, T* tmpRows) const;
-  template <class T> // T = GPUTPCGMMergerRebuildTmp, template only to discard the code if it is empty
+  template <class T>
   GPUdi() bool StoreRebuildTmpRows(int32_t iTrk, const T* tmpRows);
   GPUdi() uint32_t RebuildFirstRow(int32_t iTrk) const; // Row range of the track for the rebuild, all rows without GPUCA_PAR_TPC_MERGER_REBUILD_CONSTRAINED_ROW_MEMORY
   GPUdi() uint32_t RebuildLastRow(int32_t iTrk) const;
@@ -233,8 +234,8 @@ class GPUTPCGMMerger : public GPUProcessor
   GPUd() void MergeLoopersInit(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread);
   GPUd() void MergeLoopersSort(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread);
   GPUd() void MergeLoopersMain(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread);
-  GPUd() uint32_t CandidateId(uint32_t clusterId, uint8_t sector, uint8_t row) const;           // Id for trackRebuildHelperCandidate (index in the sector row) of a global cluster id
-  GPUd() uint32_t CandidateClusterId(trackRebuildHelperCandidate candidate, uint8_t row) const; // Global cluster id of a candidate with cluster
+  GPUd() uint32_t CandidateId(uint32_t clusterId, uint8_t sector, uint8_t row) const;
+  GPUd() uint32_t CandidateClusterId(trackRebuildHelperCandidate candidate, uint8_t row) const;
   GPUd() void PrepareHitWeights(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread);
   GPUd() void ComputeHitWeights(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, int32_t iteration);
   GPUd() void ResolveHitWeights1(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, int32_t iteration);
@@ -252,9 +253,9 @@ class GPUTPCGMMerger : public GPUProcessor
   void DumpCollected(std::ostream& out) const;
   void DumpMergeCE(std::ostream& out) const;
   void DumpFitPrepare(std::ostream& out) const;
-  void DumpRefit(std::ostream& out) const;
+  void DumpRefit(std::ostream& out, const char* title = "TPC Merger Refit") const;
   void DumpFinal(std::ostream& out) const;
-  void DumpFinalO2(std::ostream& out) const;
+  void DumpFinalO2(std::ostream& out, const char* title = "TPC O2 Tracks") const;
   void DumpLoopers(std::ostream& out) const;
   void DumpInterpolatedHits(std::ostream& out) const;
   void DumpRebuiltTracks(std::ostream& out) const;

@@ -21,7 +21,7 @@ jobs:
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:6db8d1aaf645c1651e0bf165363392f4717e4fe2f482dde396045a68cc5788c6
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
             cmake_jobs: 8
             profiler_runs: 12
@@ -30,7 +30,7 @@ jobs:
             metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
           - name: nvidia-rtx6000
             runner: cern-nextgen-rtx6000
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:6db8d1aaf645c1651e0bf165363392f4717e4fe2f482dde396045a68cc5788c6
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
             cmake_jobs: 8
             profiler_runs: 12
@@ -39,7 +39,7 @@ jobs:
             metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:6db8d1aaf645c1651e0bf165363392f4717e4fe2f482dde396045a68cc5788c6
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
             cmake_jobs: 8
             profiler_runs: 12
@@ -48,7 +48,7 @@ jobs:
             metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
           - name: amd-mi300x
             runner: cern-nextgen-mi300x
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:741048b018030e2f5e5520b777709b764a62486b93455175cd0e64dce5edae59
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:1ab89f645e977c6ec355a157acecf0e74b8da68ae8ef5355fc440bf43c4d8f94
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx942
             cmake_jobs: 8
             profiler_runs: 12
@@ -57,7 +57,7 @@ jobs:
             metrics: MeanOccupancyPerCU MemUnitStalled OccupancyPercent VALUBusy VALUUtilization SALUBusy SIMD_UTILIZATION
           - name: amd-w7900
             runner: cern-nextgen-w7900
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:da4757adaa2a80303c85ecb8580aa67dc9ef3b762b06fb29857af01e0c4d8886
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:a68c92ca20e59b5b97008bd184ef7fcc3646b658a324582ddd342a7acb71b8da
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx1100
             cmake_jobs: 8
             profiler_runs: 12
@@ -66,7 +66,7 @@ jobs:
             metrics: Wavefronts
           - name: cpu
             runner: cern-nextgen-highfreq-4c
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:6db8d1aaf645c1651e0bf165363392f4717e4fe2f482dde396045a68cc5788c6
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=0
             cmake_jobs: 4
             standalone_runs: 42
@@ -88,6 +88,7 @@ jobs:
     name: ${{ matrix.name }}
     steps:
       - name: Checkout Repository
+        id: checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.o2_ref != '' && inputs.o2_ref || github.ref }}
@@ -190,7 +191,7 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.name }}-artifact
+          name: ${{ matrix.name }}-${{ steps.checkout.outputs.commit }}
           path: |
             ${{ env.ARTIFACT_DIR }}/*.csv
             ${{ env.ARTIFACT_DIR }}/*.ncu-rep

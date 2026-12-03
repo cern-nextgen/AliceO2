@@ -3,14 +3,14 @@ name: Standalone Comparison
 on:
   workflow_dispatch:
     inputs:
-      current_ref:
-        description: "Branch/ref to compare (blank = the branch this workflow was dispatched from)"
+      current_run_id:
+        description: "standalone-benchmark.yml run ID (blank = latest run on the branch this workflow is dispatched from)"
         required: false
         default: ""
-      baseline_ref:
-        description: "Baseline branch/ref (uses its latest completed standalone-benchmark.yml run)"
+      baseline_run_id:
+        description: "Baseline standalone-benchmark.yml run ID (blank = latest run on ngt-ci-pipeline)"
         required: false
-        default: "ngt-ci-pipeline"
+        default: ""
       alpha:
         description: "Significance level for the comparison's confidence interval"
         required: false
@@ -24,31 +24,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       baseline_run_id: ${{ steps.resolve.outputs.baseline_run_id }}
-      baseline_sha: ${{ steps.resolve.outputs.baseline_sha }}
       current_run_id: ${{ steps.resolve.outputs.current_run_id }}
-      current_sha: ${{ steps.resolve.outputs.current_sha }}
     steps:
-      - name: Resolve latest completed standalone-benchmark.yml run for each ref
+      - name: Resolve standalone-benchmark.yml runs
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_REF: ${{ inputs.baseline_ref }}
-          CURRENT_REF_INPUT: ${{ inputs.current_ref }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          CURRENT_RUN_ID: ${{ inputs.current_run_id }}
         run: |
-          resolve() {
+          latest() {
             gh run list --repo "${{ github.repository }}" --workflow=standalone-benchmark.yml \
-              --branch "$1" --status completed --limit 1 \
-              --json databaseId,headSha --jq '.[0] // empty'
+              --branch "$1" --status completed --limit 1 --json databaseId --jq '.[0].databaseId'
           }
-          CURRENT_REF="${CURRENT_REF_INPUT:-${{ github.ref_name }}}"
-          BASELINE_JSON=$(resolve "$BASELINE_REF")
-          CURRENT_JSON=$(resolve "$CURRENT_REF")
-          [ -n "$BASELINE_JSON" ] || { echo "::error::No completed standalone-benchmark.yml run on branch '$BASELINE_REF'"; exit 1; }
-          [ -n "$CURRENT_JSON" ] || { echo "::error::No completed standalone-benchmark.yml run on branch '$CURRENT_REF'"; exit 1; }
-          echo "baseline_run_id=$(jq -r .databaseId <<<"$BASELINE_JSON")" >> "$GITHUB_OUTPUT"
-          echo "baseline_sha=$(jq -r .headSha <<<"$BASELINE_JSON" | cut -c1-12)" >> "$GITHUB_OUTPUT"
-          echo "current_run_id=$(jq -r .databaseId <<<"$CURRENT_JSON")" >> "$GITHUB_OUTPUT"
-          echo "current_sha=$(jq -r .headSha <<<"$CURRENT_JSON" | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          echo "baseline_run_id=${BASELINE_RUN_ID:-$(latest ngt-ci-pipeline)}" >> "$GITHUB_OUTPUT"
+          echo "current_run_id=${CURRENT_RUN_ID:-$(latest "${{ github.ref_name }}")}" >> "$GITHUB_OUTPUT"
 
   compare:
     needs: resolve-runs
@@ -65,10 +55,24 @@ jobs:
       - name: Install comparison dependencies
         run: pip install --quiet scipy tabulate
 
+      - name: Find artifact names   # they end in the benchmarked commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find_name() {
+            gh api "repos/${{ github.repository }}/actions/runs/$1/artifacts" \
+              --jq '.artifacts[].name | select(startswith("${{ matrix.name }}-"))' | grep .
+          }
+          baseline=$(find_name ${{ needs.resolve-runs.outputs.baseline_run_id }})
+          current=$(find_name ${{ needs.resolve-runs.outputs.current_run_id }})
+          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+
       - name: Download baseline artifact
         uses: actions/download-artifact@v7
         with:
-          name: ${{ matrix.name }}-artifact
+          name: ${{ steps.find.outputs.baseline }}
           path: baseline
           run-id: ${{ needs.resolve-runs.outputs.baseline_run_id }}
           github-token: ${{ github.token }}
@@ -76,14 +80,14 @@ jobs:
       - name: Download current artifact
         uses: actions/download-artifact@v7
         with:
-          name: ${{ matrix.name }}-artifact
+          name: ${{ steps.find.outputs.current }}
           path: current
           run-id: ${{ needs.resolve-runs.outputs.current_run_id }}
           github-token: ${{ github.token }}
 
       - name: Build comparison table
         run: |
-          echo "### ${{ matrix.name }}: baseline ${{ needs.resolve-runs.outputs.baseline_sha }} vs. current ${{ needs.resolve-runs.outputs.current_sha }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.name }}: baseline ${{ steps.find.outputs.baseline }} (run ${{ needs.resolve-runs.outputs.baseline_run_id }}) vs. current ${{ steps.find.outputs.current }} (run ${{ needs.resolve-runs.outputs.current_run_id }})" >> "$GITHUB_STEP_SUMMARY"
           BASELINE_CSV=baseline/summary_standalone_${{ matrix.name }}.csv
           CURRENT_CSV=current/summary_standalone_${{ matrix.name }}.csv
           if [ -s "$BASELINE_CSV" ] && [ -s "$CURRENT_CSV" ]; then

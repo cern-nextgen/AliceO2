@@ -13,6 +13,9 @@
 #define ALICEO2_NBODY_INDEX_H
 
 #include "ReconstructionDataFormats/VtxTrackIndex.h"
+#include <unordered_map>
+#include <vector>
+#include <utility>
 
 namespace o2::dataformats
 {
@@ -101,6 +104,30 @@ class CascadeIndex
   GIndex mBach{};
 
   ClassDefNV(CascadeIndex, 1);
+};
+
+// record of the reasons (bit pattern, see SVertexer::PoolRejection) for a track not entering the SVertexer V0 pools for the given vertex
+struct PoolRejRecord {
+  o2::dataformats::GlobalTrackID gid{}; // track GID (raw, with flags)
+  int vtID = 0;                         // primary vertex ID for which the track was considered
+  uint16_t rej = 0;                     // rejection bits
+
+  // key of the rejection map: (vertexID << 32) | GlobalTrackID.getRaw()
+  static uint64_t getPoolRejectionKey(o2::dataformats::GlobalTrackID gid, int iv)
+  {
+    return (uint64_t(iv) << 32) | uint64_t(gid.getRaw());
+  }
+
+  // inverse of getPoolRejectionKey: returns the track GID and the vertex ID
+  static std::pair<o2::dataformats::GlobalTrackID, int> rejectionKey2GidIv(uint64_t k)
+  {
+    o2::dataformats::GlobalTrackID gid;
+    gid.setRaw(static_cast<o2::dataformats::GlobalTrackID::Base_t>(k & 0xffffffff));
+    return {gid, int(k >> 32)};
+  }
+
+  static std::unordered_map<uint64_t, uint16_t> vector2map(const std::vector<o2::dataformats::PoolRejRecord>& v);
+  ClassDefNV(PoolRejRecord, 1);
 };
 
 } // namespace o2::dataformats

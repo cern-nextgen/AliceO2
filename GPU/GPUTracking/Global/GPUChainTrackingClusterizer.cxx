@@ -61,6 +61,8 @@
 #include <numeric>
 #include <random>
 #include <vector>
+#include <format>
+#include <iterator>
 
 // #define INSERT_SATURATED_SIGNALS
 
@@ -391,18 +393,16 @@ std::pair<uint32_t, uint32_t> GPUChainTracking::TPCClusterizerDecodeZSCount(uint
           }
         } else if (mCFContext->zsVersion != (int32_t)hdr->version) {
           GPUError("Received TPC ZS 8kb page of mixed versions, expected %d, received %d (linkid %d, feeCRU %d, feeEndpoint %d, feelinkid %d)", mCFContext->zsVersion, (int32_t)hdr->version, (int32_t)o2::raw::RDHUtils::getLinkID(*rdh), (int32_t)rdh_utils::getCRU(*rdh), (int32_t)rdh_utils::getEndPoint(*rdh), (int32_t)rdh_utils::getLink(*rdh));
-          constexpr size_t bufferSize = 3 * std::max(sizeof(*rdh), sizeof(*hdr)) + 1;
-          char dumpBuffer[bufferSize];
+          std::string dumpBuffer;
           for (size_t i = 0; i < sizeof(*rdh); i++) {
-            // "%02X " guaranteed to be 3 chars + ending 0.
-            snprintf(dumpBuffer + 3 * i, 4, "%02X ", (int32_t)((uint8_t*)rdh)[i]);
+            std::format_to(std::back_inserter(dumpBuffer), "{:02X} ", ((uint8_t*)rdh)[i]);
           }
-          GPUAlarm("RDH of page: %s", dumpBuffer);
+          GPUAlarm("RDH of page: %s", dumpBuffer.c_str());
+          dumpBuffer.clear();
           for (size_t i = 0; i < sizeof(*hdr); i++) {
-            // "%02X " guaranteed to be 3 chars + ending 0.
-            snprintf(dumpBuffer + 3 * i, 4, "%02X ", (int32_t)((uint8_t*)hdr)[i]);
+            std::format_to(std::back_inserter(dumpBuffer), "{:02X} ", ((uint8_t*)hdr)[i]);
           }
-          GPUAlarm("Metainfo of page: %s", dumpBuffer);
+          GPUAlarm("Metainfo of page: %s", dumpBuffer.c_str());
           if (GetProcessingSettings().ignoreNonFatalGPUErrors) {
             mCFContext->abandonTimeframe = true;
             return {0, 0};
@@ -998,7 +998,7 @@ int32_t GPUChainTracking::RunTPCClusterizer(bool synchronizeOutput)
     static_assert(NSECTORS <= constants::GPU_MAX_STREAMS, "Stream events must be able to hold all sectors");
     const int32_t maxLane = std::min<int32_t>(GetProcessingSettings().nTPCClustererLanes, NSECTORS - iSectorBase);
     for (CfFragment frag = mCFContext->fragmentFirst; !frag.isEnd(); frag = frag.next()) {
-      if (GetProcessingSettings().debugLevel >= 3) {
+      if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
         GPUInfo("Processing time bins [%d, %d) for sectors %d to %d", frag.start, frag.last(), iSectorBase, iSectorBase + GetProcessingSettings().nTPCClustererLanes - 1);
       }
       mRec->runParallelOuterLoop(doGPU, maxLane, [&](uint32_t lane) {
@@ -1406,7 +1406,7 @@ int32_t GPUChainTracking::RunTPCClusterizer(bool synchronizeOutput)
           return;
         }
 
-        if (GetProcessingSettings().debugLevel >= 3) {
+        if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
           GPUInfo("Sector %02d Fragment %02d Lane %d: Found clusters: digits %u peaks %u clusters %u", iSector, frag.index, lane, (int32_t)clusterer.mPmemory->counters.nPositions, (int32_t)clusterer.mPmemory->counters.nPeaks, (int32_t)clusterer.mPmemory->counters.nClusters);
         }
 
@@ -1507,7 +1507,7 @@ int32_t GPUChainTracking::RunTPCClusterizer(bool synchronizeOutput)
   if (GetRecoSteps() & RecoStep::TPCTriggerHandling) {
     GPUOutputControl* triggerOutput = mSubOutputControls[GPUTrackingOutputs::getIndex(&GPUTrackingOutputs::tpcTriggerWords)];
     const bool storeTriggers = triggerOutput && triggerOutput->allocator;
-    if (GetProcessingSettings().debugLevel >= 3) {
+    if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
       GPUInfo("%zu trigger words found%s", mTriggerBuffer->triggers.size(), storeTriggers ? ", storing" : "");
     }
     if (GetProcessingSettings().debugLevel >= 6 || (GetProcessingSettings().debugDumpFinal && storeTriggers)) {

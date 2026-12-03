@@ -33,8 +33,11 @@
 #include "GPUReconstructionProcessingKernels.inc"
 #include "GPUTPCClusterOccupancyMap.h"
 
+#include <array>
 #include <atomic>
 #include <ctime>
+#include <format>
+#include <span>
 #include <string>
 
 #ifndef _WIN32
@@ -42,9 +45,6 @@
 #endif
 
 using namespace o2::gpu;
-
-constexpr GPUReconstructionCPU::krnlRunRange GPUReconstructionCPU::krnlRunRangeNone;
-constexpr GPUReconstructionCPU::krnlEvent GPUReconstructionCPU::krnlEventNone;
 
 GPUReconstruction* GPUReconstruction::GPUReconstruction_Create_CPU(const GPUSettingsDeviceBackend& cfg) { return new GPUReconstructionCPU(cfg); }
 
@@ -65,8 +65,9 @@ inline void GPUReconstructionCPU::runKernelBackend(const krnlSetupTime& _xyz, co
     throw std::runtime_error("Cannot run device kernel on host with nThreads != 1");
   }
   int32_t nThreads = getNKernelHostThreads(false);
-  const auto deviceProcessors = IsGPU() && x.device == krnlDeviceType::HostOnDeviceMemory ? DeviceProcessorOnHostView(_xyz) : nullptr;
-  GPUConstantMem& mem = deviceProcessors ? *(GPUConstantMem*)deviceProcessors.get() : *mHostConstantMem;
+  std::unique_ptr<char[]> deviceProcessorsCopy;
+  GPUConstantMem* const deviceProcessors = IsGPU() && x.device == krnlDeviceType::HostOnDeviceMemory ? DeviceProcessorOnHostView(_xyz, deviceProcessorsCopy) : nullptr;
+  GPUConstantMem& mem = deviceProcessors ? *deviceProcessors : *mHostConstantMem;
   auto arg = [&](const auto& a) -> decltype(auto) {
     if constexpr (std::is_pointer_v<std::decay_t<decltype(a)>>) {
       return deviceProcessors ? static_cast<std::decay_t<decltype(a)>>(HostPointer(a)) : a;
@@ -99,30 +100,28 @@ inline void GPUReconstructionCPU::runKernelBackend(const krnlSetupTime& _xyz, co
   }
 }
 
-void GPUReconstructionCPU::runKernelOnHost(const int num, const void* args)
-{
-  GPUReconstructionCPU::runKernelVirtual(num, args);
-}
-
 const void* GPUReconstructionCPU::HostPointer(const void* ptr) const
 {
   const size_t offset = (const char*)ptr - (const char*)mDeviceMemoryBase;
   return mDeviceMemoryHostView && offset < mDeviceMemorySize ? (const char*)mDeviceMemoryHostView + offset : ptr;
 }
 
-// A kernel run with krnlDeviceType::HostOnDeviceMemory, on a GPU sharing its memory with the host
-// (UNIFIED_MEM_SORT_ON_HOST), runs the CPU code on the device processors, once the work before it in
-// the stream is done: on a copy of them pointing at the host view of the device memory, with the
-// host's parameters and calibration objects. The copy is their constant memory.
-std::unique_ptr<char[]> GPUReconstructionCPU::DeviceProcessorOnHostView(const krnlSetupTime& _xyz)
+// Copy of device processor, with host-accessible device memory pointers, and pointers to Params and ConstantMem on host
+GPUConstantMem* GPUReconstructionCPU::DeviceProcessorOnHostView(const krnlSetupTime& _xyz, std::unique_ptr<char[]>& copy)
 {
+  if (mDeviceMemoryHostView == nullptr) {
+    throw std::runtime_error("Cannot run kernel on the host on device memory (UNIFIED_MEM_SORT_ON_HOST / UNIFIED_MEM_MERGE_BORDERS_ON_HOST), the backend does not share its memory with the host");
+  }
   if (_xyz.z.evList) {
     StreamWaitForEvents(_xyz.x.stream, _xyz.z.evList, _xyz.z.nEvents);
   }
   SynchronizeStream(_xyz.x.stream);
+  if (mDeviceMemoryHostView == mDeviceMemoryBase) {
+    return mDeviceConstantMem;
+  }
   static_assert(alignof(GPUConstantMem) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__);
-  auto buffer = std::make_unique<char[]>(sizeof(GPUConstantMem));
-  GPUConstantMem* mem = (GPUConstantMem*)buffer.get();
+  copy = std::make_unique_for_overwrite<char[]>(sizeof(GPUConstantMem));
+  GPUConstantMem* mem = (GPUConstantMem*)copy.get();
   memcpy((void*)mem, (const void*)mProcessorsShadow, sizeof(GPUConstantMem));
   auto onHost = [&](const GPUProcessor* p) {
     const size_t offset = (const char*)p - (const char*)mProcessorsShadow;
@@ -141,19 +140,16 @@ std::unique_ptr<char[]> GPUReconstructionCPU::DeviceProcessorOnHostView(const kr
   mem->param = param();
   mem->calibObjects = processors()->calibObjects;
   mem->errorCodes.setMemory(static_cast<uint32_t*>(HostPointer(mem->errorCodes.getErrorPtr() - 1)));
-  return buffer;
+  return mem;
 }
 
 template <>
 inline void GPUReconstructionCPU::runKernelBackend<GPUMemClean16, 0>(const krnlSetupTime& _xyz, void* const& ptr, uint64_t const& size)
 {
-  int32_t nThreads = std::max<int32_t>(1, std::min<int32_t>(size / (16 * 1024 * 1024), getNKernelHostThreads(true)));
+  int32_t nThreads = std::clamp<int32_t>(size / (16 * 1024 * 1024), 1, getNKernelHostThreads(true));
   if (nThreads > 1) {
     tbb::parallel_for(0, nThreads, [&](int iThread) {
-      size_t threadSize = size / nThreads;
-      if (threadSize % 4096) {
-        threadSize += 4096 - threadSize % 4096;
-      }
+      size_t threadSize = CAMath::nextMultipleOf<4096>(size / nThreads);
       size_t offset = threadSize * iThread;
       size_t mySize = std::min<size_t>(threadSize, size - offset);
       if (mySize) {
@@ -202,8 +198,7 @@ size_t GPUReconstructionCPU::TransferMemoryResourcesHelper(GPUProcessor* proc, i
   int32_t inc = toGPU ? GPUMemoryResource::MEMORY_INPUT_FLAG : GPUMemoryResource::MEMORY_OUTPUT_FLAG;
   int32_t exc = toGPU ? GPUMemoryResource::MEMORY_OUTPUT_FLAG : GPUMemoryResource::MEMORY_INPUT_FLAG;
   size_t n = 0;
-  for (uint32_t i = 0; i < mMemoryResources.size(); i++) {
-    GPUMemoryResource& res = mMemoryResources[i];
+  for (auto& res : mMemoryResources) {
     if (res.mPtr == nullptr) {
       continue;
     }
@@ -217,9 +212,9 @@ size_t GPUReconstructionCPU::TransferMemoryResourcesHelper(GPUProcessor* proc, i
       continue;
     }
     if (toGPU) {
-      n += TransferMemoryResourceToGPU(&mMemoryResources[i], stream);
+      n += TransferMemoryResourceToGPU(&res, stream);
     } else {
-      n += TransferMemoryResourceToHost(&mMemoryResources[i], stream);
+      n += TransferMemoryResourceToHost(&res, stream);
     }
   }
   return n;
@@ -284,7 +279,7 @@ int32_t GPUReconstructionCPU::RunChains()
   mStatNEvents++;
   mNEventsProcessed++;
 
-  if (GetProcessingSettings().debugLevel >= 3 || GetProcessingSettings().allocDebugLevel) {
+  if ((GetProcessingSettings().debugLevel >= 3 || GetProcessingSettings().allocDebugLevel) && !GetProcessingSettings().debugSilent) {
     GPUInfo("Allocated memory when starting processing %34s", "");
     PrintMemoryOverview();
   }
@@ -298,8 +293,8 @@ int32_t GPUReconstructionCPU::RunChains()
     if (mSlaves.size() || mMaster) {
       WriteConstantParams(); // Reinitialize // TODO: Get this in sync with GPUChainTracking::DoQueuedUpdates, and consider the doublePipeline
     }
-    for (uint32_t i = 0; i < mChains.size(); i++) {
-      retVal = mChains[i]->RunChain();
+    for (auto& chain : mChains) {
+      retVal = chain->RunChain();
     }
   }
   if (retVal != GPUReconstruction::retValValue::retOk && retVal != GPUReconstruction::retValValue::retDoExit) {
@@ -310,7 +305,7 @@ int32_t GPUReconstructionCPU::RunChains()
     ClearAllocatedMemory();
   }
   mStatCPUTime += (double)(std::clock() - cpuTimerStart) / CLOCKS_PER_SEC;
-  if (GetProcessingSettings().debugLevel >= 3 || GetProcessingSettings().allocDebugLevel) {
+  if ((GetProcessingSettings().debugLevel >= 3 || GetProcessingSettings().allocDebugLevel) && !GetProcessingSettings().debugSilent) {
     GPUInfo("Allocated memory when ending processing %36s", "");
     PrintMemoryOverview();
   }
@@ -318,41 +313,41 @@ int32_t GPUReconstructionCPU::RunChains()
   mStatWallTime = (mTimerTotal.GetElapsedTime() * 1000000. / mStatNEvents);
   std::string nEventReport;
   if (GetProcessingSettings().debugLevel >= 0 && mStatNEvents > 1) {
-    nEventReport += "   (avergage of " + std::to_string(mStatNEvents) + " runs)";
+    nEventReport += std::format("   (average of {} runs)", mStatNEvents);
   }
   double kernelTotal = 0;
-  std::vector<double> kernelStepTimes(gpudatatypes::N_RECO_STEPS, 0.);
+  std::array<double, gpudatatypes::N_RECO_STEPS> kernelStepTimes{};
 
-  debugWriter writer(GetProcessingSettings().debugCSV, GetProcessingSettings().debugMarkdown, mStatNEvents);
+  debugWriter writer(GetProcessingSettings().debugCSV, GetProcessingSettings().debugMarkdown, mStatNEvents, GetProcessingSettings().debugSilent);
 
   if (GetProcessingSettings().debugLevel >= 1) {
     writer.header();
-    for (uint32_t i = 0; i < mTimers.size(); i++) {
+    for (auto& tm : mTimers) {
       double time = 0;
-      if (mTimers[i] == nullptr) {
+      if (tm == nullptr) {
         continue;
       }
-      for (int32_t j = 0; j < mTimers[i]->num; j++) {
-        HighResTimer& timer = mTimers[i]->timer[j];
+      for (auto& timer : std::span(tm->timer.get(), tm->num)) {
         time += timer.GetElapsedTime();
         if (GetProcessingSettings().resetTimers) {
           timer.Reset();
         }
       }
 
-      uint32_t type = mTimers[i]->type;
+      uint32_t type = tm->type;
       if (type == 0) {
         kernelTotal += time;
-        int32_t stepNum = getRecoStepNum(mTimers[i]->step);
+        int32_t stepNum = getRecoStepNum(tm->step);
         kernelStepTimes[stepNum] += time;
       }
-      writer.row('K', mTimers[i]->count, mTimers[i]->name.c_str(), time, -1.0, -1.0, mTimers[i]->memSize);
+      writer.row('K', tm->count, tm->name.c_str(), time, -1.0, -1.0, tm->memSize);
       if (GetProcessingSettings().resetTimers) {
-        mTimers[i]->count = 0;
-        mTimers[i]->memSize = 0;
+        tm->count = 0;
+        tm->memSize = 0;
       }
     }
   }
+  mStatKernelTime = kernelTotal * 1000000. / mStatNEvents;
   if (GetProcessingSettings().recoTaskTiming) {
     for (int32_t i = 0; i < gpudatatypes::N_RECO_STEPS; i++) {
       if (kernelStepTimes[i] != 0. || mTimersRecoSteps[i].timerTotal.GetElapsedTime() != 0.) {
@@ -365,13 +360,7 @@ int32_t GPUReconstructionCPU::RunChains()
         writer.row('D', mTimersRecoSteps[i].countToHost, std::string(gpudatatypes::RECO_STEP_NAMES[i]) + " (DMA to Host)", mTimersRecoSteps[i].timerToHost.GetElapsedTime(), -1.0, -1.0, mTimersRecoSteps[i].bytesToHost);
       }
       if (GetProcessingSettings().resetTimers) {
-        mTimersRecoSteps[i].bytesToGPU = mTimersRecoSteps[i].bytesToHost = 0;
-        mTimersRecoSteps[i].timerToGPU.Reset();
-        mTimersRecoSteps[i].timerToHost.Reset();
-        mTimersRecoSteps[i].timerTotal.Reset();
-        mTimersRecoSteps[i].timerCPU = 0;
-        mTimersRecoSteps[i].countToGPU = 0;
-        mTimersRecoSteps[i].countToHost = 0;
+        mTimersRecoSteps[i] = {};
       }
     }
     for (int32_t i = 0; i < gpudatatypes::N_GENERAL_STEPS; i++) {
@@ -381,7 +370,7 @@ int32_t GPUReconstructionCPU::RunChains()
     }
     double gpu_time = GetProcessingSettings().debugLevel >= 1 ? kernelTotal : -1.0;
     writer.row(' ', 0, "Wall", gpu_time, mStatCPUTime, mTimerTotal.GetElapsedTime(), 0, nEventReport);
-  } else if (GetProcessingSettings().debugLevel >= 0) {
+  } else if (GetProcessingSettings().debugLevel >= 0 && !GetProcessingSettings().debugSilent) {
     GPUInfo("Total Wall Time: %10.0f us%s", mStatWallTime, nEventReport.c_str());
   }
   if (GetProcessingSettings().resetTimers) {
@@ -395,7 +384,7 @@ int32_t GPUReconstructionCPU::RunChains()
   }
   if (GetProcessingSettings().memoryStat) {
     PrintMemoryStatistics();
-  } else if (GetProcessingSettings().debugLevel >= 2) {
+  } else if (GetProcessingSettings().debugLevel >= 2 && !GetProcessingSettings().debugSilent) {
     PrintMemoryOverview();
   }
 
@@ -404,9 +393,9 @@ int32_t GPUReconstructionCPU::RunChains()
 
 void GPUReconstructionCPU::ResetDeviceProcessorTypes()
 {
-  for (uint32_t i = 0; i < mProcessors.size(); i++) {
-    if (mProcessors[i].proc->mGPUProcessorType != GPUProcessor::PROCESSOR_TYPE_DEVICE && mProcessors[i].proc->mLinkedProcessor) {
-      mProcessors[i].proc->mLinkedProcessor->InitGPUProcessor(this, GPUProcessor::PROCESSOR_TYPE_DEVICE);
+  for (const auto& p : mProcessors) {
+    if (p.proc->mGPUProcessorType != GPUProcessor::PROCESSOR_TYPE_DEVICE && p.proc->mLinkedProcessor) {
+      p.proc->mLinkedProcessor->InitGPUProcessor(this, GPUProcessor::PROCESSOR_TYPE_DEVICE);
     }
   }
 }
@@ -420,7 +409,8 @@ void GPUReconstructionCPU::UpdateParamOccupancyMap(const uint32_t* mapHost, cons
   param().occupancy.total = occupancyTotal;
   param().occupancy.mapSize = mapSize;
   if (IsGPU()) {
-    GPUParam::occupancyStruct tmp = {mapGPU, occupancyTotal, mapSize};
+    GPUParam::occupancyStruct& tmp = mProcessorsShadow->param.occupancy;
+    tmp = {mapGPU, occupancyTotal, mapSize};
     const auto holdContext = GetThreadContext();
     WriteToConstantMemory((char*)&processors()->param.occupancy - (char*)processors(), &tmp, sizeof(tmp), stream, ev);
   }
