@@ -47,6 +47,7 @@ jobs:
             backend: "-g"
             metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
           - name: amd-mi300x
+            runner: cern-nextgen-mi300x
             image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:1ab89f645e977c6ec355a157acecf0e74b8da68ae8ef5355fc440bf43c4d8f94
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx942
             cmake_jobs: 8
