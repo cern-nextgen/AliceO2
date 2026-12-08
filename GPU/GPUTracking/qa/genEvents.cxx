@@ -159,7 +159,6 @@ int32_t genEvents::GenerateEvent(const GPUParam& param, const char* filename)
   int32_t nTracks = configStandalone.EG.numberOfTracks; // Number of MC tracks, must be at least as large as the largest fMCID assigned above
   cout << "NTracks " << nTracks << endl;
   std::vector<GPUTPCMCInfo> mcInfo(nTracks);
-  memset(mcInfo.data(), 0, nTracks * sizeof(mcInfo[0]));
 
   // double Bz = param.ConstBz();
   // std::cout<<"Bz[kG] = "<<param.BzkG()<<std::endl;
@@ -272,7 +271,7 @@ int32_t genEvents::GenerateEvent(const GPUParam& param, const char* filename)
       float sigmaZ = 0.5;
       const int32_t rowType = iRow < 64 ? 0 : (iRow < 128 ? 2 : 1);
       t.UpdateValues();
-      param.GetClusterErrors2(iSector, rowType, t.GetZ(), t.GetSinPhi(), t.GetDzDs(), -1.f, 0.f, 0.f, sigmaY, sigmaZ);
+      param.GetClusterErrors2(iSector, iRow, t.GetZ(), t.GetSinPhi(), t.GetDzDs(), -1.f, 0.f, 0.f, sigmaY, sigmaZ);
       sigmaY = std::sqrt(sigmaY);
       sigmaZ = std::sqrt(sigmaZ);
       mClusterError[rowType][0]->Fill(sigmaY);

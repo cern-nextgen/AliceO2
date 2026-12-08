@@ -35,6 +35,14 @@
 #include <iterator>
 #include <tuple>
 #include <bit>
+#include <array>
+#include <bitset>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
 
 #include "clusterFinderDefs.h"
 #include "DataFormatsTPC/ZeroSuppression.h"
@@ -116,7 +124,11 @@ int32_t GPUReconstructionConvert::GetMaxTimeBin(const GPUTrackingInOutZS& zspage
         const char* page = (const char*)zspages.sector[i].zsPtr[j][k];
         for (uint32_t l = 0; l < zspages.sector[i].nZSPtr[j][k]; l++) {
           o2::header::RAWDataHeader* rdh = (o2::header::RAWDataHeader*)(page + l * TPCZSHDR::TPC_ZS_PAGE_SIZE);
-          TPCZSHDR* hdr = (TPCZSHDR*)(page + l * TPCZSHDR::TPC_ZS_PAGE_SIZE + sizeof(o2::header::RAWDataHeader));
+          const bool denseLink = rdh_utils::getLink(o2::raw::RDHUtils::getFEEID(*rdh)) == rdh_utils::DLBZSLinkID; // Meta header at the end of the page
+          if (denseLink && o2::raw::RDHUtils::getMemorySize(*rdh) < sizeof(o2::header::RAWDataHeader) + sizeof(TPCZSHDRV2)) {
+            continue; // Empty page
+          }
+          TPCZSHDR* hdr = (TPCZSHDR*)((const char*)rdh + (denseLink ? o2::raw::RDHUtils::getMemorySize(*rdh) - sizeof(TPCZSHDRV2) : sizeof(o2::header::RAWDataHeader)));
           int32_t nTimeBinSpan = hdr->nTimeBinSpan;
           if (hdr->version >= o2::tpc::ZSVersion::ZSVersionDenseLinkBased) {
             TPCZSHDRV2* hdr2 = (TPCZSHDRV2*)hdr;
@@ -612,8 +624,9 @@ void zsEncoderImprovedLinkBased::decodePage(std::vector<o2::tpc::Digit>& outputB
   }
   int32_t region = cruid % 10;
   decPagePtr += decHDR->firstZSDataOffset * 16;
-  for (uint32_t i = 0; i < decHDR->nTimebinHeaders; i++) {
-    const o2::tpc::zerosupp_link_based::Header* tbHdr = (const o2::tpc::zerosupp_link_based::Header*)decPagePtr;
+  const o2::tpc::zerosupp_link_based::Header* tbHdr = nullptr;
+  for (uint32_t i = 0; i < decHDR->nTimebinHeaders; i++, decPagePtr += sizeof(*tbHdr) + tbHdr->numWordsPayload * 16) {
+    tbHdr = (const o2::tpc::zerosupp_link_based::Header*)decPagePtr;
 #if 0 // Decoding using the function for the original linkZS
     o2::tpc::CRU cru = cruid % 10;
     const int32_t feeLink = tbHdr->fecInPartition - (decEndpoint & 1) * ((mapper.getPartitionInfo(cru.partition()).getNumberOfFECs() + 1) / 2);
@@ -663,7 +676,6 @@ void zsEncoderImprovedLinkBased::decodePage(std::vector<o2::tpc::Digit>& outputB
       }
     }
 #endif
-    decPagePtr += sizeof(*tbHdr) + tbHdr->numWordsPayload * 16;
   }
 }
 
@@ -1175,7 +1187,9 @@ inline uint32_t zsEncoderRun<T>::run(std::vector<zsPage>* buffer, std::vector<o2
       rawcru = iSector * 10 + outputRegion;
       rawendpoint = outputEndpoint & 1;
       hdr->timeOffset = (int64_t)(needAnotherPage ? firstTimebinInPage : tmpBuffer[k].getTimeStamp()) * LHCBCPERTIMEBIN - (int64_t)hbf * o2::constants::lhc::LHCMaxBunches;
-      firstTimebinInPage = tmpBuffer[k].getTimeStamp();
+      if (k < tmpBuffer.size()) {
+        firstTimebinInPage = tmpBuffer[k].getTimeStamp();
+      }
       initPage();
       totalPages++;
     }
