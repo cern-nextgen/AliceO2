@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <atomic>
+#include <array>
+#include <utility>
 
 #include "GPUDataTypesIO.h"
 #include "GPUMemoryResource.h"
@@ -129,6 +131,8 @@ class GPUReconstruction
   static GPUReconstruction* CreateInstance(int32_t type, bool forceType, GPUReconstruction* master = nullptr) { return CreateInstance((DeviceType)type, forceType, master); }
   static GPUReconstruction* CreateInstance(const char* type, bool forceType, GPUReconstruction* master = nullptr);
   static bool CheckInstanceAvailable(DeviceType type, bool verbose);
+  static void SeedRandom(uint32_t seed); // Seed the generator of GetRandom(), the standalone benchmark uses its --seed option // TODO: Get rid of static
+  static uint32_t GetRandom();           // Random number from a std::mt19937 shared by all instances, thread-safe
 
   enum class krnlDeviceType : int32_t { CPU = 0,
                                         Device = 1,
@@ -207,6 +211,7 @@ class GPUReconstruction
   DeviceType GetDeviceType() const;
   bool IsGPU() const { return GetDeviceType() != DeviceType::INVALID_DEVICE && GetDeviceType() != DeviceType::CPU; }
   virtual bool backendSupportsRTC() const { return false; }
+  virtual int8_t rtcCompilePerKernelDefault() const { return 1; }
   const GPUParam& GetParam() const;
   const GPUConstantMem& GetConstantMem() const { return *mHostConstantMem; }
   const GPUTrackingInOutPointers GetIOPtrs() const;
@@ -295,7 +300,7 @@ class GPUReconstruction
   static std::string getBackendVersions();
 
   // Private helper functions for memory management
-  size_t AllocateRegisteredMemoryHelper(GPUMemoryResource* res, void*& ptr, void*& memorypool, void* memorybase, size_t memorysize, void* (GPUMemoryResource::*SetPointers)(void*) const, void*& memorypoolend, const char* device);
+  size_t AllocateRegisteredMemoryHelper(GPUMemoryResource* res, void*& ptr, void*& memorypool, void* memorybase, size_t memorysize, void* (GPUMemoryResource::*SetPointers)(void*) const, void*& memorypoolend, const char* device, GPUReconstruction* recPool);
   size_t AllocateRegisteredPermanentMemory();
 
   // Private helper functions for reading / writing / allocating IO buffer from/to file

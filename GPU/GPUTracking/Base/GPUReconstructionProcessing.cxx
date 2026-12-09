@@ -19,6 +19,13 @@
 #include "GPUSettings.h"
 #include "GPULogging.h"
 #include "utils/stdspinlock.h"
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace o2::gpu;
 
@@ -85,7 +92,7 @@ uint32_t GPUReconstructionProcessing::SetAndGetNActiveThreadsOuterLoop(bool cond
   } else {
     mNActiveThreadsOuterLoop = 1;
   }
-  if (GetProcessingSettings().debugLevel >= 5) {
+  if (GetProcessingSettings().debugLevel >= 5 && !GetProcessingSettings().debugSilent) {
     printf("Running %d threads in outer loop\n", mNActiveThreadsOuterLoop);
   }
   return mNActiveThreadsOuterLoop;

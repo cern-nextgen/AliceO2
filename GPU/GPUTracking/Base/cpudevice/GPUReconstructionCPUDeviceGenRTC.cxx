@@ -18,6 +18,7 @@
 #include <format>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #ifdef GPUCA_CPUDEVICE_RTC
 
@@ -42,6 +43,8 @@ static constexpr const char* RTC_MAP_EXTENSION = ".map";
 
 static bool kernelWithoutRTC(const std::string& name) { return name == "GPUTPCCFCheckPadBaseline"; } // Device code requires more than 1 thread per block, use the host-compiled kernel
 
+void GPUReconstructionCPUDevice::loadRTCParameters() { rtchelpers::loadLaunchBounds(GetProcessingSettings(), *mParDevice); }
+
 int32_t GPUReconstructionCPUDevice::genRTC(std::string& filename, uint32_t& nCompile)
 {
   const auto& proc = GetProcessingSettings();
@@ -62,7 +65,6 @@ int32_t GPUReconstructionCPUDevice::genRTC(std::string& filename, uint32_t& nCom
   const std::string noFastMath(_binary_GPUReconstructionCPUDevicertc_command_no_fast_math_start, _binary_GPUReconstructionCPUDevicertc_command_no_fast_math_len);
 
   mParDevice->par_CF_SCAN_WORKGROUP_SIZE = 1; // Must match the 1 thread per block for the scan kernels to compile, the clusterizer uses the CPU stream compaction
-  rtchelpers::loadLaunchBounds(proc, *mParDevice);
   const std::string launchBounds = rtchelpers::launchBoundsCode(proc, *mParDevice, 0, mWarpSize);
   if (proc.rtctech.printLaunchBounds >= 2) {
     return 1;
@@ -81,8 +83,7 @@ int32_t GPUReconstructionCPUDevice::genRTC(std::string& filename, uint32_t& nCom
       rtchelpers::writeSource(fileBase + RTC_SRC_EXTENSION, deterministic, rtcparam, launchBounds, rtcSource, proc.rtc.compilePerKernel ? kernels[i] : kernelsall);
 
       // Export only the kernel entry points, everything else stays local to the RTC library to avoid symbol collisions
-      unique_file fp(fopen((fileBase + RTC_MAP_EXTENSION).c_str(), "w+b"));
-      if (!fp || fprintf(fp.get(), "{ global: krnl_*; local: *; };\n") < 0) {
+      if (unique_file fp(fopen((fileBase + RTC_MAP_EXTENSION).c_str(), "w+b")); !fp || fprintf(fp.get(), "{ global: krnl_*; local: *; };\n") < 0) { // Must be closed before the compiler runs
         throw std::runtime_error("Error writing version script");
       }
 
@@ -149,6 +150,11 @@ int32_t GPUReconstructionCPUDevice::genRTC(std::string& filename, uint32_t& nCom
 }
 
 void GPUReconstructionCPUDevice::genAndLoadRTC()
+{
+  throw std::runtime_error("CPUDevice backend compiled without RTC support (requires Linux)");
+}
+
+void GPUReconstructionCPUDevice::loadRTCParameters()
 {
   throw std::runtime_error("CPUDevice backend compiled without RTC support (requires Linux)");
 }

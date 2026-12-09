@@ -22,6 +22,9 @@
 #include "GPUTPCGMMergedTrack.h"
 #include "GPUTPCGMTrackParam.h"
 #include "GPUTRDDef.h"
+#ifndef GPUCA_GPUCODE_DEVICE
+#include <array>
+#endif
 
 namespace o2::gpu
 {
@@ -181,7 +184,6 @@ class propagatorInterface<GPUTPCGMPropagator> : public GPUTPCGMPropagator
   {
     this->SetMaterialTPC();
     this->SetPolynomialField(pField);
-    this->SetMaxSinPhi(constants::MAX_SIN_PHI);
     this->SetFitInProjections(0);
     this->SelectFieldRegion(GPUTPCGMPropagator::TRD);
   };
@@ -194,11 +196,7 @@ class propagatorInterface<GPUTPCGMPropagator> : public GPUTPCGMPropagator
   }
   GPUd() bool propagateToX(float x, float maxSnp, float maxStep)
   {
-    // bool ok = PropagateToXAlpha(x, GetAlpha(), true) == 0 ? true : false;
-    int32_t retVal = PropagateToXAlpha(x, GetAlpha(), true);
-    bool ok = (retVal == 0) ? true : false;
-    ok = mTrack->CheckNumericalQuality();
-    return ok;
+    return PropagateToXAlpha(x, GetAlpha(), true) == 0 && mTrack->CheckNumericalQuality();
   }
   GPUd() int32_t getPropagatedYZ(float x, float& projY, float& projZ) { return GetPropagatedYZ(x, projY, projZ); }
   GPUd() void setFitInProjections(bool flag) { SetFitInProjections(flag); }

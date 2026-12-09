@@ -16,6 +16,9 @@
 #define GPURECONSTRUCTIONOCL_H
 
 #include "GPUReconstructionDeviceBase.h"
+#include <memory>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 extern "C" __declspec(dllexport) o2::gpu::GPUReconstruction* GPUReconstruction_Create_OCL(const o2::gpu::GPUSettingsDeviceBackend& cfg);
@@ -62,13 +65,19 @@ class GPUReconstructionOCL : public GPUReconstructionProcessing::KernelInterface
   std::unique_ptr<GPUReconstructionOCLInternals> mInternalsOwner;
   GPUReconstructionOCLInternals* mInternals;
   float mOclVersion;
-  bool mOclPoCL = false;
+  int32_t mOclBackendType = 0; // OpenCL runtime: 0 = other, 1 = PoCL, 2 = rusticl
 
   template <class S, class T, int32_t I>
   S& getKernelObject();
 
   int32_t GetOCLPrograms();
-  void PrintPoCLHint();
+  std::string oclBuildFlags(bool baseFlags, bool noFastMath) const;
+  bool backendSupportsRTC() const override { return true; }
+  int8_t rtcCompilePerKernelDefault() const override { return 0; }
+  int32_t genRTC(std::string& filename, uint32_t& nCompile);
+  void genAndLoadRTC(std::vector<char>& spirv);
+  void loadRTCParameters();
+  void PrintOCLBackendHint();
 
  private:
   static const char* convertErrorToString(int32_t errorCode);
