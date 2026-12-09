@@ -144,8 +144,6 @@ jobs:
 
       - name: Run autotuner
         run: |
-          source /etc/profile.d/modules.sh
-          module load ${MODULES}
           if [ "${{ inputs.step }}" = "all" ]; then
             TUNE_SPACE_DIR=${AUTOTUNER_DIR}/O2GPU_autotuner/tune_spaces
           else
@@ -154,12 +152,11 @@ jobs:
             cp ${AUTOTUNER_DIR}/O2GPU_autotuner/tune_spaces/${{ inputs.step }}.yaml ${TUNE_SPACE_DIR}/
           fi
           env -u PYTHONHOME -u PYTHONPATH TUNE_SPACE_DIR=${TUNE_SPACE_DIR} \
-            o2gpu-tune --time-budget ${{ inputs.time_budget }} --backend ${{ matrix.tuner_backend }} --output ${ARTIFACT_DIR}
+            o2gpu-tune --time-budget ${{ inputs.time_budget }} --backend ${{ matrix.tuner_backend }} --output ${ARTIFACT_DIR} \
+            --env-setup "source /etc/profile.d/modules.sh; module load ${MODULES}"
 
       - name: Analyze results
         run: |
-          source /etc/profile.d/modules.sh
-          module load ${MODULES}
           env -u PYTHONHOME -u PYTHONPATH o2gpu-analyze ${ARTIFACT_DIR} > ${ARTIFACT_DIR}/analyze_report.txt
           echo "## ${{ matrix.name }} tuning result" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
