@@ -26,6 +26,9 @@
 
 #include "oneapi/tbb.h"
 #include <format>
+#include <algorithm>
+#include <string>
+#include <vector>
 
 using namespace o2::gpu;
 
@@ -90,6 +93,7 @@ void GPUDisplay::LoadGLPos()
   const bool ok = fread(&matrix, sizeof(matrix), 1, ftmp.get()) == 1;
   if (ok) {
     *mViewMatrix = matrix;
+    calcXYZ(&mViewMatrix->Elements[0][0]);
   }
   SetInfo(ok ? "Camera position loaded from file %s" : "Error reading camera position from file %s", file);
 }

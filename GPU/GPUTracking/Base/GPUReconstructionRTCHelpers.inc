@@ -22,6 +22,7 @@
 #include "Framework/SHA1.h"
 #include "utils/timer.h"
 #include "utils/unique_file.h"
+#include "utils/stdfilelock.h"
 
 #include <algorithm>
 #include <array>
@@ -32,9 +33,14 @@
 #include <iterator>
 #include <ranges>
 #include <stdexcept>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+#include <functional>
+#include <system_error>
+#include <type_traits>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -43,7 +49,7 @@
 namespace o2::gpu::internal::rtchelpers
 {
 
-static std::string paramCode(const GPUSettingsProcessing& proc, const GPUParam& param, const std::vector<std::string>& macroDefinitions, bool gpuConstexprArrayInConstantMem) // RTC defines and parameters, common to all compilations; macroDefinitions: device macros used by the generated code (the embedded source is already preprocessed), stringified by the backend
+static std::string paramCode(const GPUSettingsProcessing& proc, const GPUParam& param, const std::vector<std::string>& macroDefinitions, int32_t gpuConstexprArrayInConstantMem, const char* prelude = GPUParamRTC::rtcSystemHeaders) // RTC defines and parameters, common to all compilations; macroDefinitions: device macros used by the generated code (the embedded source is already preprocessed), stringified by the backend
 {
   std::string defines;
   for (const auto& def : macroDefinitions) {
@@ -52,12 +58,12 @@ static std::string paramCode(const GPUSettingsProcessing& proc, const GPUParam& 
   return defines + "#define GPUCA_RTC_CODE\n" +
          (proc.rtc.optSpecialCode ? "#define GPUCA_RTC_SPECIAL_CODE(...) __VA_ARGS__\n" : "#define GPUCA_RTC_SPECIAL_CODE(...)\n") +
          (proc.rtc.optConstexpr ? "#define GPUCA_RTC_CONSTEXPR constexpr\n" : "#define GPUCA_RTC_CONSTEXPR\n") +
-         GPUParamRTC::generateRTCCode(param, proc.rtc.optConstexpr, gpuConstexprArrayInConstantMem);
+         GPUParamRTC::generateRTCCode(param, proc.rtc.optConstexpr, gpuConstexprArrayInConstantMem, prelude);
 }
 
 static void tmpFilename(std::string& filename, const char* defaultPrefix)
 {
-  filename = std::format("{}{}_{}", filename == "" ? defaultPrefix : filename, getpid(), rand());
+  filename = std::format("{}{}_{}", filename == "" ? defaultPrefix : filename, getpid(), GPUReconstruction::GetRandom());
 }
 
 static std::string joinKernels(const std::vector<std::string>& kernels)
@@ -131,7 +137,7 @@ static void writeSource(const std::string& file, bool deterministic, const std::
 static void runCommand(const GPUSettingsProcessing& proc, std::string command, const std::string& sourceFile, const char* errorMessage)
 {
   if (proc.debugLevel < 0) {
-    command += " &> /dev/null";
+    command += " > /dev/null 2>&1"; // No "&>", system() runs a POSIX shell
   } else if (proc.debugLevel < 2) {
     command += " > /dev/null";
   }
@@ -190,26 +196,7 @@ class Cache // RTC cache file <cacheFolder>/rtc.<backend>.cache.<id> (no id with
       std::filesystem::create_directories(mProc.rtctech.cacheFolder);
     }
     if (mProc.rtctech.cacheMutex) {
-      mode_t mask = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
-      mFd = open((mProc.rtctech.cacheFolder + "/cache_" + backend + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, mask);
-      if (mFd == -1) {
-        throw std::runtime_error("Error opening rtc cache mutex lock file");
-      }
-      fchmod(mFd, mask);
-      if (lockf(mFd, F_LOCK, 0)) {
-        close(mFd);
-        mFd = -1;
-        throw std::runtime_error("Error locking rtc cache mutex file");
-      }
-    }
-  }
-  ~Cache()
-  {
-    if (mFd != -1) {
-      if (lockf(mFd, F_ULOCK, 0)) {
-        GPUError("Error unlocking RTC cache mutex file");
-      }
-      close(mFd);
+      mLock.emplace((mProc.rtctech.cacheFolder + "/cache_" + backend + ".lock").c_str());
     }
   }
   Cache(const Cache&) = delete;
@@ -350,7 +337,7 @@ class Cache // RTC cache file <cacheFolder>/rtc.<backend>.cache.<id> (no id with
   const std::string mPrefix;
   std::string mFileName, mFile;
   char mSHA[N_SHA][21];
-  int32_t mFd = -1;
+  std::optional<stdfilelock> mLock;
 };
 
 } // namespace o2::gpu::internal::rtchelpers

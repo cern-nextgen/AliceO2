@@ -21,7 +21,7 @@ jobs:
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:d1db8535f4eb438e17dbd6ff4ec447817fc6eb4886db726986d5137fd2d8b72b
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
             cmake_jobs: 8
             profiler_runs: 12
@@ -30,7 +30,7 @@ jobs:
             metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
           - name: nvidia-rtx6000
             runner: cern-nextgen-rtx6000
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:d1db8535f4eb438e17dbd6ff4ec447817fc6eb4886db726986d5137fd2d8b72b
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
             cmake_jobs: 8
             profiler_runs: 12
@@ -39,7 +39,7 @@ jobs:
             metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:d1db8535f4eb438e17dbd6ff4ec447817fc6eb4886db726986d5137fd2d8b72b
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
             cmake_jobs: 8
             profiler_runs: 12
@@ -66,7 +66,7 @@ jobs:
             metrics: Wavefronts
           - name: cpu
             runner: cern-nextgen-highfreq-4c
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:d1db8535f4eb438e17dbd6ff4ec447817fc6eb4886db726986d5137fd2d8b72b
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=0
             cmake_jobs: 4
             standalone_runs: 42

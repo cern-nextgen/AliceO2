@@ -15,6 +15,10 @@
 #ifndef GPUTPCBASETRACKPARAM_H
 #define GPUTPCBASETRACKPARAM_H
 
+#if !defined(GPUCA_GPUCODE)
+#include <utility>
+#endif
+
 #include "GPUTPCDef.h"
 #include "MemLayout.h"
 

@@ -19,6 +19,7 @@
 #include "GPUCommonAlgorithm.h"
 #include <vector>
 #include <string>
+#include <memory>
 
 #ifdef _WIN32
 extern "C" __declspec(dllexport) o2::gpu::GPUReconstruction* GPUReconstruction_Create_CUDA(const o2::gpu::GPUSettingsDeviceBackend& cfg);
@@ -92,6 +93,7 @@ class GPUReconstructionCUDA : public GPUReconstructionProcessing::KernelInterfac
   int32_t genRTC(std::string& filename, uint32_t& nCompile);
   void getGPURTCBackendCode(std::vector<std::string>& kernels, std::vector<std::string>& macroDefinitions); // Kernel calls and device macros for the RTC code, stringified with the backend's device macros
   void genAndLoadRTC();
+  void loadRTCParameters();
   void loadKernelModules(bool perKernel);
   const char *mRtcSrcExtension = ".src", *mRtcBinExtension = ".o";
 };

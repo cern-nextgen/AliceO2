@@ -1,4 +1,4 @@
-// Copyright 2019-2020 CERN and copyright holders of ALICE O2.
+// Copyright 2019-2026 CERN and copyright holders of ALICE O2.
 // See https://alice-o2.web.cern.ch/copyright for details of the copyright holders.
 // All rights not expressly granted are reserved.
 //
@@ -9,11 +9,6 @@
 // granted to it by virtue of its status as an Intergovernmental Organization
 // or submit itself to any jurisdiction.
 
-int32_t fitPolynomialFieldIts()
-{
-  gSystem->Load("libAliHLTTPC");
-  GPUTPCGMPolynomialField polyField;
-  AliMagF* fld = new AliMagF("Fit", "Fit", 1., 1., AliMagF::k5kG);
-  GPUTPCGMPolynomialFieldManager::FitFieldIts(fld, polyField, 1.);
-  return 0;
-}
+#include "GlobalTrackingStudy/V0FullOutputParams.h"
+
+O2ParamImpl(o2::svstudy::V0FullOutputParams);
