@@ -39,7 +39,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 1440
     container:
-      image: registry.cern.ch/alisw/slc9-gpu-builder@sha256:55ffe1c2c5fa8449403fc011e425ee983fe34ebc79799e7ab9f44eeab8aee7fc
+      image: ${{ matrix.image }}
       options: --cap-add=SYS_PTRACE --cap-add=PERFMON
     concurrency:
       group: gpu-runner-${{ matrix.runner }}
@@ -51,30 +51,35 @@ jobs:
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
             csv_arch_column: HOPPER
             param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: nvidia-rtx6000
             runner: cern-nextgen-rtx6000
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
             csv_arch_column: BLACKWELL
             param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux9@sha256:7db22e1093d754f0bdc73310d6dcb813e224f7a0130eba81cbef0a3edce32c2c
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
             csv_arch_column: ADA
             param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: amd-mi300x
             runner: cern-nextgen-mi300x
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:1ab89f645e977c6ec355a157acecf0e74b8da68ae8ef5355fc440bf43c4d8f94
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx942
             csv_arch_column: MI300
             param_file: defaultParamsAMD.h
             tuner_backend: amd
           - name: amd-w7900
             runner: cern-nextgen-w7900
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux-9@sha256:a68c92ca20e59b5b97008bd184ef7fcc3646b658a324582ddd342a7acb71b8da
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx1100
             csv_arch_column: RDNA
             param_file: defaultParamsAMD.h
