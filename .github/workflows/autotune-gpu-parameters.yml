@@ -10,7 +10,14 @@ on:
       dataset:
         description: "Event dataset for the tuner to benchmark against"
         required: false
+        type: choice
         default: "50kHz"
+        options:
+          - 20kHz
+          - 30kHz
+          - 50kHz
+          - single-50kHz
+          - o2-simple
       autotuner_ref:
         description: "git ref of cima22/O2GPU-autotuner to tune with"
         required: false
@@ -102,8 +109,9 @@ jobs:
       - name: Download Files
         run: |
           mkdir -p ${STANDALONE_DIR}/events
-          curl -fL --retry 3 -o ${STANDALONE_DIR}/events/50kHz.tar.xz https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75/events/50kHz.tar.xz
-          tar -xf ${STANDALONE_DIR}/events/50kHz.tar.xz -C ${STANDALONE_DIR}/events
+          curl -fL --retry 3 -o ${STANDALONE_DIR}/events/${TUNER_DATASET}.tar.xz https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75/events/${TUNER_DATASET}.tar.xz
+          tar -xf ${STANDALONE_DIR}/events/${TUNER_DATASET}.tar.xz -C ${STANDALONE_DIR}/events
+          rm ${STANDALONE_DIR}/events/${TUNER_DATASET}.tar.xz
 
       - name: Build Non-Deterministic
         run: |
