@@ -17,7 +17,7 @@ bash "$(git rev-parse --show-toplevel)/.claude/scripts/standalone.sh" verify [ba
 |---|---|---|
 | `backend` | `auto` | `auto`, `cuda`, `hip` or `cpu` |
 | `target` | detected | CUDA compute capability (`89`, `90`, `120`) or AMD architecture (`gfx942`, `gfx1100`); separate several with `;` and quote the argument. The GPU parameters are optimized for the first one only, so put the GPU you run on first |
-| `events` | `o2-simple` | name inside `/root/standalone/events` (override with `O2_EVENTS_DIR`), or an absolute path. A missing `o2-simple` or `50kHz` is downloaded to `/scratch/events` |
+| `events` | `o2-simple` | name inside `/root/standalone/events` (override with `O2_EVENTS_DIR`), or an absolute path. A missing `o2-simple`, `single-50kHz`, `20kHz`, `30kHz` or `50kHz` is downloaded to `/scratch/events` |
 | `memSize` | `6000000000` | bytes |
 | `reference` | `/root/alice/o2-simple-GPU.out` | reference output; it must match `events`. The same file serves GPU and CPU. If the default (override with `O2_REFERENCE`) is missing and `events=o2-simple`, it is downloaded to `/scratch/o2-simple-GPU.out` |
 
