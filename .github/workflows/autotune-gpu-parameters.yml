@@ -51,21 +51,21 @@ jobs:
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:ba9da8d5f03f3bef60717034daeab512db2bdd8e7d65656a8b193f7f199e612a
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
             csv_arch_column: HOPPER
             param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: nvidia-rtx6000
             runner: cern-nextgen-rtx6000
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:ba9da8d5f03f3bef60717034daeab512db2bdd8e7d65656a8b193f7f199e612a
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
             csv_arch_column: BLACKWELL
             param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:ba9da8d5f03f3bef60717034daeab512db2bdd8e7d65656a8b193f7f199e612a
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
             csv_arch_column: ADA
             param_file: defaultParamsNVIDIA.h
@@ -79,7 +79,7 @@ jobs:
             tuner_backend: amd
           - name: amd-w7900
             runner: cern-nextgen-w7900
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:16d63d1a4b2f72e03553c922217edd4982e8c473b108fb03861eab191b783b05
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:d2292176ae938a3cb1297c14ea95da2363946a799041b59c02553375dbab85d6
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx1100
             csv_arch_column: RDNA
             param_file: defaultParamsAMD.h
@@ -135,12 +135,6 @@ jobs:
         run: |
           git clone --depth 1 --branch ${{ inputs.autotuner_ref }} https://github.com/cima22/O2GPU-autotuner.git ${AUTOTUNER_DIR}
           pip install -e ${AUTOTUNER_DIR}
-
-      - name: Install Nsight Systems CLI
-        if: ${{ matrix.tuner_backend == 'nvidia' }}
-        run: |
-          dnf config-manager --add-repo "https://developer.download.nvidia.com/devtools/repos/rhel$(source /etc/os-release; echo ${VERSION_ID%%.*})/$(rpm --eval '%{_arch}' | sed s/aarch/arm/)/"
-          dnf install --nogpgcheck -y nsight-systems-cli-2026.5.1
 
       - name: Run autotuner
         run: |
