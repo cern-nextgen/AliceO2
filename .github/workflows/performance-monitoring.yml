@@ -51,7 +51,6 @@ jobs:
     timeout-minutes: 7200
     container:
       image: ${{ matrix.image }}
-      options: --cap-add=SYS_PTRACE --cap-add=PERFMON
     strategy:
       fail-fast: false
       matrix:
@@ -59,15 +58,15 @@ jobs:
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            image: &cuda_image registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
           - name: nvidia-rtx6000
             runner: cern-nextgen-rtx6000
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            image: *cuda_image
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            image: *cuda_image
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
           - name: amd-mi300x
             runner: cern-nextgen-mi300x
@@ -87,8 +86,8 @@ jobs:
       EVENTS_DIR: /scratch/events
       TIMING_CSV: performance_${{ matrix.name }}.csv
       WARMUP_RUNS: 2
-      STANDALONE_RUNS: 42
-      TIMING_CA_ARGS: -e single-50kHz -g --memSize 15000000000 --inputMemory 6000000000 --outputMemory 10000000000 --RTCenable --RTCcacheOutput --RTCoptConstexpr 1 --RTCoptSpecialCode 1 --seed 0 --sync --runsInit 0 --PROCresetTimers 1 --PROCdebugMarkdown 1
+      STANDALONE_RUNS: 30
+      TIMING_CA_ARGS: -e single-50kHz -g --memSize 15000000000 --inputMemory 6000000000 --outputMemory 10000000000 --RTCenable --RTCcacheOutput --RTCoptConstexpr 1 --RTCoptSpecialCode 1 --seed 0 --sync --runsInit 0 --PROCresetTimers 1
 
     name: ${{ matrix.name }}
     steps:
@@ -114,46 +113,33 @@ jobs:
           source /etc/profile.d/modules.sh
           module load ${MODULES}
           echo "commit,wall_time_us" > ${GITHUB_WORKSPACE}/${TIMING_CSV}
-          build() {
-            mkdir -p ${STANDALONE_DIR} && ln -sfn ${EVENTS_DIR} ${STANDALONE_DIR}/events &&
-              cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/ &&
-              cmake --build ${STANDALONE_DIR}/build --target install -j 8
-          }
           failed=0
-          previous=""
-          # The build is kept from one commit to the next, so that only what changed is compiled again
+          measured="" # last commit with a measured time
           for commit in ${{ needs.commits.outputs.commits }}; do
             echo "::group::${commit}"
             wall_time=""
-            built=""
-            if git -C ${ALICE_SOURCE_DIR} checkout --quiet --force ${commit}; then
-              # Cached CMake settings could differ from a fresh build, so start over if the CMake files changed
-              if [ -n "${previous}" ] && git -C ${ALICE_SOURCE_DIR} diff --name-only ${previous} ${commit} | grep -E '(^|/)CMakeLists\.txt$|\.cmake$'; then
-                rm -rf ${STANDALONE_DIR}
+            # If only CI, agent or markdown files changed since the last measured commit, the build would be the same
+            if [ -n "${measured}" ] && git -C ${ALICE_SOURCE_DIR} diff --quiet ${measured} ${commit} -- . ':(exclude).github' ':(exclude).claude' ':(exclude).skills' ':(exclude,glob)**/*.md'; then
+              wall_time="no change"
+            else
+              rm -rf ${STANDALONE_DIR}
+              mkdir -p ${STANDALONE_DIR}
+              ln -s ${EVENTS_DIR} ${STANDALONE_DIR}/events
+              if git -C ${ALICE_SOURCE_DIR} checkout --quiet --force ${commit} &&
+                cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/ &&
+                cmake --build ${STANDALONE_DIR}/build --target install -j 32 &&
+                (cd ${STANDALONE_DIR} && ./ca ${TIMING_CA_ARGS} --runs $(( STANDALONE_RUNS + WARMUP_RUNS )) --debug 0 > run.log 2>&1 || { tail -n 50 run.log; false; }); then
+                # Average of the wall times printed by ca, without the warmup runs
+                wall_time=$(awk -v warmup=${WARMUP_RUNS} '/Total Wall Time:/ && ++n > warmup { sub(/.*Total Wall Time: */, ""); sum += $1; m++ } END { if (m) printf "%.0f", sum / m }' ${STANDALONE_DIR}/run.log)
               fi
-              previous=${commit}
-              fresh=""
-              [ -d ${STANDALONE_DIR}/build ] || fresh=1
-              if build; then
-                built=1
-              elif [ -z "${fresh}" ]; then
-                echo "Incremental build failed, building from scratch"
-                rm -rf ${STANDALONE_DIR}
-                if build; then built=1; fi
-              fi
-              [ -n "${built}" ] || rm -rf ${STANDALONE_DIR}
-            fi
-            # ca appends to timing.csv, and no RTC compiled kernel should be reused
-            rm -rf ${STANDALONE_DIR}/rtccache ${STANDALONE_DIR}/timing.csv
-            if [ -n "${built}" ] &&
-              (cd ${STANDALONE_DIR} && ./ca ${TIMING_CA_ARGS} --runs $(( STANDALONE_RUNS + WARMUP_RUNS )) --debug 1 --PROCdebugCSV timing.csv > run.log 2>&1 || { tail -n 50 run.log; false; }); then
-              # Elapsed time ("total (us)") of the Wall row, averaged over the runs after the warmup
-              wall_time=$(python3 -c 'import csv, os, statistics; times = [float(row["total (us)"]) for row in csv.DictReader(open(os.environ["STANDALONE_DIR"] + "/timing.csv")) if row["name"] == "Wall"]; print(round(statistics.mean(times[int(os.environ["WARMUP_RUNS"]):])))') || true
             fi
             echo "::endgroup::"
             if [ -z "${wall_time}" ]; then
               echo "::error::${commit} could not be benchmarked"
               failed=1
+              measured=""
+            elif [ "${wall_time}" != "no change" ]; then
+              measured=${commit}
             fi
             echo "${commit},${wall_time}" >> ${GITHUB_WORKSPACE}/${TIMING_CSV}
           done
