@@ -29,8 +29,8 @@ jobs:
           COMMIT: ${{ inputs.commit }}
           PAST_COMMIT: ${{ inputs.past_commit }}
         run: |
-          # Only the branch's own history: a merge counts as one commit
-          history=$(git rev-list --first-parent HEAD)
+          # All commits of the branch, including those that came in through merges
+          history=$(git rev-list HEAD)
           resolve() {
             local sha
             sha=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "::error::unknown commit $1" >&2; return 1; }
@@ -39,9 +39,9 @@ jobs:
           }
           new=$(resolve "${COMMIT:-HEAD}")
           old=$(resolve "${PAST_COMMIT:-$new}")
-          grep -qx "$old" <<< "$(git rev-list --first-parent "$new")" || { echo "::error::past_commit is newer than commit"; exit 1; }
-          commits=$(git rev-list --first-parent "$new" | sed -n "1,/^$old\$/p" | tac | tr '\n' ' ')
-          [ "$new" != "$old" ] || commits=$new
+          git merge-base --is-ancestor "$old" "$new" || { echo "::error::past_commit is not an ancestor of commit"; exit 1; }
+          # Ancestors before descendants, otherwise by commit date
+          commits="$old $(git rev-list --date-order --reverse "$old..$new" | tr '\n' ' ')"
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
           git log --no-walk=unsorted --format='- %h %s' $commits | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -85,6 +85,11 @@ jobs:
       STANDALONE_DIR: /scratch/standalone
       EVENTS_DIR: /scratch/events
       TIMING_CSV: performance_${{ matrix.name }}.csv
+      # Repository paths read by the standalone build
+      BUILD_PATHS: >-
+        GPU Common DataFormats dependencies Framework/Foundation/3rdparty
+        Detectors/Base Detectors/Raw Detectors/ITSMFT/common Detectors/ITSMFT/ITS
+        Detectors/TOF/base Detectors/TPC/base Detectors/TPC/reconstruction Detectors/TRD/base
       WARMUP_RUNS: 2
       STANDALONE_RUNS: 30
       TIMING_CA_ARGS: -e single-50kHz -g --memSize 15000000000 --inputMemory 6000000000 --outputMemory 10000000000 --RTCenable --RTCcacheOutput --RTCoptConstexpr 1 --RTCoptSpecialCode 1 --seed 0 --sync --runsInit 0 --PROCresetTimers 1
@@ -118,8 +123,8 @@ jobs:
           for commit in ${{ needs.commits.outputs.commits }}; do
             echo "::group::${commit}"
             wall_time=""
-            # If only CI, agent or markdown files changed since the last measured commit, the build would be the same
-            if [ -n "${measured}" ] && git -C ${ALICE_SOURCE_DIR} diff --quiet ${measured} ${commit} -- . ':(exclude).github' ':(exclude).claude' ':(exclude).skills' ':(exclude,glob)**/*.md'; then
+            # If nothing used by the standalone build changed since the last measured commit, the build would be the same
+            if [ -n "${measured}" ] && git -C ${ALICE_SOURCE_DIR} diff --quiet ${measured} ${commit} -- ${BUILD_PATHS} ':(exclude,glob)**/*.md'; then
               wall_time="no change"
             else
               rm -rf ${STANDALONE_DIR}
