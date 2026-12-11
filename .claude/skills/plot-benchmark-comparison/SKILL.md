@@ -29,7 +29,7 @@ python3 .claude/skills/plot-benchmark-comparison/scripts/plot_benchmark_comparis
   --out-dir <output-dir>
 ```
 
-It installs `matplotlib`/`numpy` itself on first use if they're missing (on this Rocky Linux 9 box that's `dnf install -y python3-pip` then `pip install matplotlib numpy` — no venv on this machine, so it installs system-wide). `--platforms` defaults to the 5 GPU matrix jobs (`nvidia-h100,nvidia-rtx6000,nvidia-l40s,amd-mi300x,amd-w7900`) in that fixed order, which also fixes their colors (Okabe-Ito colorblind-safe palette) so a platform keeps the same color across every chart you generate — pass `--platforms` explicitly to add `cpu` or restrict to a subset. A metric or platform missing on either side is skipped with a warning rather than failing the whole run, since not every kernel runs identically on every backend.
+It installs `matplotlib`/`numpy` itself on first use if they're missing (on these Rocky/Alma Linux 10 nodes that's `pip install matplotlib numpy` for the system Python, after `dnf install -y python3-pip` if `pip` is missing). `--platforms` defaults to the 5 GPU matrix jobs (`nvidia-h100,nvidia-rtx6000,nvidia-l40s,amd-mi300x,amd-w7900`) in that fixed order, which also fixes their colors (Okabe-Ito colorblind-safe palette) so a platform keeps the same color across every chart you generate — pass `--platforms` explicitly to add `cpu` or restrict to a subset. A metric or platform missing on either side is skipped with a warning rather than failing the whole run, since not every kernel runs identically on every backend.
 
 Output is one `<metric-slug>_vs_baseline.png` per metric in `--out-dir`.
 
