@@ -17,7 +17,12 @@
 #include "GPUTPCTracker.h"
 // #include "GPUCommonMath.h"
 #include "GPUDefMacros.h"
+#ifndef GPUCA_GPUCODE_DEVICE
+#include <algorithm>
+#endif
 using namespace o2::gpu;
+
+static_assert(o2::gpu::constants::NEIGHBOURS_MAX_N >= GPUCA_PAR_NEIGHBOURS_FINDER_MAX_NNEIGHUP);
 
 template <>
 GPUdii() void GPUTPCNeighboursFinder::Thread<0>(int32_t /*nBlocks*/, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& s, processorType& GPUrestrict() tracker)
@@ -184,7 +189,7 @@ GPUdii() void GPUTPCNeighboursFinder::Thread<0>(int32_t /*nBlocks*/, int32_t nTh
     if constexpr (MAX_GLOBAL > 1) { // init the rest of the UNROLL_GLOBAL chunk of the global array
       if (nNeighUp > MAX_SHARED && nRestUnrolled < nRest) {
         nRestUnrolled += UNROLL_GLOBAL;
-        GPUCA_UNROLL(U(std::max<int32_t>(UNROLL_GLOBAL - 1, 1)), U(std::max<int32_t>(UNROLL_GLOBAL - 1, 1)))
+        GPUCA_UNROLL(U(UNROLL_GLOBAL > 2 ? UNROLL_GLOBAL - 1 : 1), U(UNROLL_GLOBAL > 2 ? UNROLL_GLOBAL - 1 : 1))
         for (uint32_t k = 0; k + 1 < UNROLL_GLOBAL; k++) {
           if (nRest + k < nRestUnrolled) {
             yzUp[2 * (nRest + k)] = -1.e10f;

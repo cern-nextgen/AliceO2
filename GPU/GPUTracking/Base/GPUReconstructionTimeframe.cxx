@@ -24,12 +24,14 @@
 #include "AliHLTTPCRawCluster.h"
 #include "TPCFastTransformPOD.h"
 #include "GPUO2DataTypes.h"
+#define GPUSETTINGS_STANDALONE
+#define GPUSETTINGS_DISPLAY
 #include "GPUSettings.h"
 
 #include <cstdio>
 #include <exception>
-#include <memory>
 #include <cstring>
+#include <utility>
 
 using namespace o2::gpu;
 
@@ -62,9 +64,6 @@ GPUReconstructionTimeframe::GPUReconstructionTimeframe(GPUChainTracking* chain, 
   mEventStride = configStandalone.seed;
   mSimBunchNoRepeatEvent = configStandalone.StartEvent;
   mEventUsed.resize(mNEventsInDirectory);
-  if (config.noEventRepeat == 2) {
-    memset(mEventUsed.data(), 0, mNEventsInDirectory * sizeof(mEventUsed[0]));
-  }
 }
 
 int32_t GPUReconstructionTimeframe::ReadEventShifted(int32_t iEvent, float shiftZ, float minZ, float maxZ, bool silent)
@@ -88,7 +87,7 @@ int32_t GPUReconstructionTimeframe::ReadEventShifted(int32_t iEvent, float shift
     }
     for (uint32_t i = 0; i < mChain->mIOPtrs.nMCInfosTPC; i++) {
       auto& tmp = mChain->mIOMem.mcInfosTPC[i];
-      tmp.z += i < NSECTORS / 2 ? shiftZ : -shiftZ;
+      tmp.z += tmp.z >= 0 ? shiftZ : -shiftZ;
     }
   }
 
@@ -142,7 +141,7 @@ int32_t GPUReconstructionTimeframe::ReadEventShifted(int32_t iEvent, float shift
     }
   }
 
-  mShiftedEvents.emplace_back(mChain->mIOPtrs, std::move(mChain->mIOMem), mChain->mIOPtrs.clustersNative ? *mChain->mIOPtrs.clustersNative : o2::tpc::ClusterNativeAccess());
+  mShiftedEvents.push_back({mChain->mIOPtrs, std::move(mChain->mIOMem), mChain->mIOPtrs.clustersNative ? *mChain->mIOPtrs.clustersNative : o2::tpc::ClusterNativeAccess()});
   return nClusters;
 }
 
@@ -150,7 +149,7 @@ void GPUReconstructionTimeframe::MergeShiftedEvents()
 {
   mChain->ClearIOPointers();
   for (uint32_t i = 0; i < mShiftedEvents.size(); i++) {
-    auto& ptr = std::get<0>(mShiftedEvents[i]);
+    auto& ptr = mShiftedEvents[i].ptrs;
     for (uint32_t j = 0; j < NSECTORS; j++) {
       mChain->mIOPtrs.nClusterData[j] += ptr.nClusterData[j];
       if (config.overlayRaw) {
@@ -184,8 +183,7 @@ void GPUReconstructionTimeframe::MergeShiftedEvents()
   uint32_t nTrackOffset = 0;
   uint32_t nColOffset = 0;
   uint32_t nClustersEventOffset[NSECTORS] = {0};
-  for (uint32_t i = 0; i < mShiftedEvents.size(); i++) {
-    auto& ptr = std::get<0>(mShiftedEvents[i]);
+  for (auto& [ptr, mem, clusters] : mShiftedEvents) {
     uint32_t inEventOffset = 0;
     for (uint32_t j = 0; j < NSECTORS; j++) {
       memcpy((void*)&mChain->mIOMem.clusterData[j][nClustersEventOffset[j]], (void*)ptr.clusterData[j], ptr.nClusterData[j] * sizeof(ptr.clusterData[j][0]));
@@ -231,7 +229,7 @@ int32_t GPUReconstructionTimeframe::LoadCreateTimeFrame(int32_t iEvent)
     return (2);
   }
 
-  int64_t nBunch = -DRIFT_TIME / config.bunchSpacing;
+  int32_t nBunch = -DRIFT_TIME / config.bunchSpacing;
   int64_t lastBunch = config.timeFrameLen / config.bunchSpacing;
   int64_t lastTFBunch = lastBunch - DRIFT_TIME / config.bunchSpacing;
   int32_t nCollisions = 0, nBorderCollisions = 0, nTrainCollissions = 0, nMultipleCollisions = 0, nTrainMultipleCollisions = 0;
@@ -242,7 +240,7 @@ int32_t GPUReconstructionTimeframe::LoadCreateTimeFrame(int32_t iEvent)
     for (int32_t iTrain = 0; iTrain < config.bunchTrainCount && nBunch < lastBunch; iTrain++) {
       int32_t nCollisionsInTrain = 0;
       for (int32_t iBunch = 0; iBunch < config.bunchCount && nBunch < lastBunch; iBunch++) {
-        const bool inTF = nBunch >= 0 && nBunch < lastTFBunch && (config.nTotalEventsInTF == 0 || nCollisions < mNTotalCollisions + config.nTotalEventsInTF);
+        const bool inTF = nBunch >= 0 && nBunch < lastTFBunch && (config.nTotalEventsInTF == 0 || mNTotalCollisions + nCollisions < config.nTotalEventsInTF);
         if (mcMin == -1 && inTF) {
           mcMin = mChain->mIOPtrs.nMCInfosTPC;
         }
@@ -288,7 +286,7 @@ int32_t GPUReconstructionTimeframe::LoadCreateTimeFrame(int32_t iEvent)
             return (1);
           }
           nTotalClusters += nClusters;
-          printf("Placing event %4d+%d (ID %4d) at z %7.3f (time %'dns) %s(collisions %4d, bunch %6ld, train %3d) (%'10d clusters, %'10d MC labels, %'10d track MC info)\n", nCollisions, nBorderCollisions, useEvent, shift, (int32_t)(nBunch * config.bunchSpacing), inTF ? " inside" : "outside",
+          printf("Placing event %4d+%d (ID %4d) at z %7.3f (time %'dns) %s(collisions %4d, bunch %6d, train %3d) (%'10d clusters, %'10d MC labels, %'10d track MC info)\n", nCollisions, nBorderCollisions, useEvent, shift, (int32_t)(nBunch * config.bunchSpacing), inTF ? " inside" : "outside",
                  nCollisions, nBunch, nTrain, nClusters, mChain->mIOPtrs.nMCLabelsTPC, mChain->mIOPtrs.nMCInfosTPC);
           nInBunchPileUp++;
           nCollisionsInTrain++;

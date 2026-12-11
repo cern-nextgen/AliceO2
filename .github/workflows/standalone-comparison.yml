@@ -1,0 +1,98 @@
+name: Standalone Comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      current_run_id:
+        description: "standalone-benchmark.yml run ID (blank = latest run on the branch this workflow is dispatched from)"
+        required: false
+        default: ""
+      baseline_run_id:
+        description: "Baseline standalone-benchmark.yml run ID (blank = latest run on ngt-ci-pipeline)"
+        required: false
+        default: ""
+      alpha:
+        description: "Significance level for the comparison's confidence interval"
+        required: false
+        default: "0.05"
+
+permissions:
+  actions: read
+
+jobs:
+  resolve-runs:
+    runs-on: ubuntu-latest
+    outputs:
+      baseline_run_id: ${{ steps.resolve.outputs.baseline_run_id }}
+      current_run_id: ${{ steps.resolve.outputs.current_run_id }}
+    steps:
+      - name: Resolve standalone-benchmark.yml runs
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          CURRENT_RUN_ID: ${{ inputs.current_run_id }}
+        run: |
+          latest() {
+            gh run list --repo "${{ github.repository }}" --workflow=standalone-benchmark.yml \
+              --branch "$1" --status completed --limit 1 --json databaseId --jq '.[0].databaseId'
+          }
+          echo "baseline_run_id=${BASELINE_RUN_ID:-$(latest ngt-ci-pipeline)}" >> "$GITHUB_OUTPUT"
+          echo "current_run_id=${CURRENT_RUN_ID:-$(latest "${{ github.ref_name }}")}" >> "$GITHUB_OUTPUT"
+
+  compare:
+    needs: resolve-runs
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [nvidia-h100, nvidia-rtx6000, nvidia-l40s, amd-mi300x, amd-w7900, cpu]
+    name: ${{ matrix.name }}
+    steps:
+      - name: Checkout Repository   # only needed for .github/scripts/csv_to_md.py
+        uses: actions/checkout@v7
+
+      - name: Install comparison dependencies
+        run: pip install --quiet scipy tabulate
+
+      - name: Find artifact names   # they end in the benchmarked commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find_name() {
+            gh api "repos/${{ github.repository }}/actions/runs/$1/artifacts" \
+              --jq '.artifacts[].name | select(startswith("${{ matrix.name }}-"))' | grep .
+          }
+          baseline=$(find_name ${{ needs.resolve-runs.outputs.baseline_run_id }})
+          current=$(find_name ${{ needs.resolve-runs.outputs.current_run_id }})
+          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+
+      - name: Download baseline artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ steps.find.outputs.baseline }}
+          path: baseline
+          run-id: ${{ needs.resolve-runs.outputs.baseline_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download current artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ steps.find.outputs.current }}
+          path: current
+          run-id: ${{ needs.resolve-runs.outputs.current_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Build comparison table
+        run: |
+          echo "### ${{ matrix.name }}: baseline ${{ steps.find.outputs.baseline }} (run ${{ needs.resolve-runs.outputs.baseline_run_id }}) vs. current ${{ steps.find.outputs.current }} (run ${{ needs.resolve-runs.outputs.current_run_id }})" >> "$GITHUB_STEP_SUMMARY"
+          BASELINE_CSV=baseline/summary_standalone_${{ matrix.name }}.csv
+          CURRENT_CSV=current/summary_standalone_${{ matrix.name }}.csv
+          if [ -s "$BASELINE_CSV" ] && [ -s "$CURRENT_CSV" ]; then
+            python3 .github/scripts/csv_to_md.py --alpha ${{ inputs.alpha }} \
+              --baseline "$BASELINE_CSV" --current "$CURRENT_CSV" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Missing summary CSV for ${{ matrix.name }} on one side, skipping comparison table." >> "$GITHUB_STEP_SUMMARY"
+          fi

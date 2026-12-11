@@ -17,6 +17,10 @@
 
 #include "clusterFinderDefs.h"
 #include "CfChargePos.h"
+#include "GPUCommonTypeTraits.h"
+#ifndef GPUCA_GPUCODE_DEVICE
+#include <type_traits>
+#endif
 
 namespace o2::gpu
 {
@@ -49,7 +53,7 @@ class TilingLayout
   enum {
     Height = Grid::Height,
     Width = Grid::Width,
-    WidthInTiles = (TPC_CLUSTERER_STRIDED_PAD_COUNT + Width - 1) / Width,
+    WidthInTiles = (tpccf::TPC_CLUSTERER_STRIDED_PAD_COUNT + Width - 1) / Width,
   };
 
   GPUdi() static tpccf::SizeT idx(const CfChargePos& p)
@@ -65,7 +69,7 @@ class TilingLayout
 
   GPUd() static size_t items(size_t fragmentLen)
   {
-    return (TPC_CLUSTERER_STRIDED_PAD_COUNT + Width - 1) / Width * Width * (TPC_MAX_FRAGMENT_LEN_PADDED(fragmentLen) + Height - 1) / Height * Height;
+    return (tpccf::TPC_CLUSTERER_STRIDED_PAD_COUNT + Width - 1) / Width * Width * (tpccf::TPC_MAX_FRAGMENT_LEN_PADDED(fragmentLen) + Height - 1) / Height * Height;
   }
 };
 
@@ -74,49 +78,26 @@ class LinearLayout
  public:
   GPUdi() static tpccf::SizeT idx(const CfChargePos& p)
   {
-    return TPC_CLUSTERER_STRIDED_PAD_COUNT * p.timePadded + p.gpad;
+    return tpccf::TPC_CLUSTERER_STRIDED_PAD_COUNT * p.timePadded + p.gpad;
   }
 
   GPUd() static size_t items(size_t fragmentLen)
   {
-    return TPC_CLUSTERER_STRIDED_PAD_COUNT * TPC_MAX_FRAGMENT_LEN_PADDED(fragmentLen);
+    return tpccf::TPC_CLUSTERER_STRIDED_PAD_COUNT * tpccf::TPC_MAX_FRAGMENT_LEN_PADDED(fragmentLen);
   }
 };
 
 template <tpccf::SizeT S>
-struct GridSize;
-
-template <>
-struct GridSize<1> {
+struct GridSize {
+  static_assert(S == 1 || S == 2 || S == 4, "Invalid element size for tiling layout");
   enum {
-    Width = 8,
-    Height = 8,
+    Width = S == 4 ? 4 : 8,
+    Height = S == 1 ? 8 : 4,
   };
 };
 
-template <>
-struct GridSize<2> {
-  enum {
-    Width = 8,
-    Height = 4,
-  };
-};
-
-template <>
-struct GridSize<4> {
-  enum {
-    Width = 4,
-    Height = 4,
-  };
-};
-
-#if defined(CHARGEMAP_TILING_LAYOUT)
 template <typename T>
-using TPCMapMemoryLayout = TilingLayout<GridSize<sizeof(T)>>;
-#else
-template <typename T>
-using TPCMapMemoryLayout = LinearLayout;
-#endif
+using TPCMapMemoryLayout = std::conditional_t<tpccf::CHARGEMAP_TILING_LAYOUT != 0, TilingLayout<GridSize<sizeof(T)>>, LinearLayout>;
 
 template <typename T>
 using CfArray2D = AbstractCfArray2D<T, TPCMapMemoryLayout<T>>;

@@ -26,8 +26,8 @@
 namespace o2::simsetup
 {
 
-/// What the two VecGeom navigators share: the correspondence between a VecGeom navigation state and
-/// the Geant4 navigation history, which is the touchable the scoring code reads, and the unit
+/// The history half of the VecGeom navigator: the correspondence between a VecGeom navigation state
+/// and the Geant4 navigation history, which is the touchable the scoring code reads, and the unit
 /// conversion. Geant4 works in millimetres, the VecGeom geometry is converted from TGeo in
 /// centimetres; every point crossing this boundary is scaled, directions are not.
 class VecGeomG4NavigatorBase : public G4Navigator
@@ -42,9 +42,22 @@ class VecGeomG4NavigatorBase : public G4Navigator
   static V3 toVG(const G4ThreeVector& p) { return {p.x() * kG4ToVG, p.y() * kG4ToVG, p.z() * kG4ToVG}; }
   static V3 toDir(const G4ThreeVector& d) { return {d.x(), d.y(), d.z()}; }
 
-  /// Rewrites fHistory to stand for \a state, keeping the levels it already has right. Returns the
-  /// top volume, or null if the state is outside the world.
-  G4VPhysicalVolume* historyFromState(vecgeom::NavigationState const& state);
+  /// Makes fHistory stand for \a state: nothing if it already does, one placement's chain of Geant4 levels for
+  /// a step into a daughter, out to the mother or into a sibling, historyFromState otherwise.
+  G4VPhysicalVolume* updateHistory(vecgeom::NavigationState const& state);
+  /// fHistory was taken from a touchable that names \a state; it is kept, but not changed by one level.
+  void keepTouchableHistory(vecgeom::NavigationState const& state)
+  {
+    mHistoryState = state;
+    mHistoryValid = true;
+    mHistoryExact = false;
+  }
+  /// fHistory no longer follows the states updateHistory was given.
+  void invalidateHistory()
+  {
+    mHistoryValid = false;
+    mHistoryExact = false;
+  }
 
   /// Builds \a state from fHistory, extending past the Geant4 levels assembly flattening dissolved.
   /// False if a level matches no VecGeom placement; \a state is then empty.
@@ -79,7 +92,25 @@ class VecGeomG4NavigatorBase : public G4Navigator
     return directionLeaves(m.InverseTransformDirection(n), dir);
   }
 
+  long mHistoryStepCount = 0;    ///< history updates by one level
+  long mHistoryRebuildCount = 0; ///< history updates by historyFromState
+
+ private:
+  /// Deepest Geant4 touchable the ALICE geometry can produce, with headroom.
+  static constexpr int kMaxHistoryDepth = 64;
+
+  /// Rewrites fHistory to stand for \a state, keeping the levels it already has right. Returns the
+  /// top volume, or null if the state is outside the world.
+  G4VPhysicalVolume* historyFromState(vecgeom::NavigationState const& state);
+  bool updateHistoryByOneLevel(vecgeom::NavigationState const& state);
+
   VecGeomG4Map const& mMap;
+
+  vecgeom::NavigationState mHistoryState;  ///< the state fHistory was built from
+  vecgeom::NavigationState mHistoryChild;  ///< scratch
+  vecgeom::NavigationState mHistoryParent; ///< scratch
+  bool mHistoryValid = false;
+  bool mHistoryExact = false; ///< fHistory is what historyFromState makes of mHistoryState
 };
 
 } // namespace o2::simsetup

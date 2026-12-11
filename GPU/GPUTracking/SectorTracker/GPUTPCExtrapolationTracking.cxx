@@ -18,6 +18,7 @@
 #include "GPUTPCTrackletConstructor.h"
 #include "GPUTPCTrackLinearisation.h"
 #include "GPUTPCTracker.h"
+#include "GPUTPCExtrapolationCandidate.h"
 #include "GPUCommonMath.h"
 #include "GPUCommonAlgorithm.h"
 #include "GPUParam.inc"
@@ -25,7 +26,7 @@
 
 using namespace o2::gpu;
 
-GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUTPCTracker& tracker, GPUsharedref() GPUSharedMemory& smem, const GPUTPCBaseTrackParam& sourceParam, int32_t sourceLocalTrackId, uint32_t sourceSector, int32_t rowIndex, float angle, int32_t direction)
+GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUTPCTracker& tracker, GPUsharedref() GPUSharedMemory& smem, const GPUTPCTracker& GPUrestrict() sectorSource, int32_t iTrack, int32_t rowIndex, float angle, int32_t direction)
 {
   /*for (int32_t j = 0;j < Tracks()[j].NHits();j++)
   {
@@ -40,7 +41,7 @@ GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUT
   tParam.SetCov(5, 0.001f);
   tParam.SetCov(9, 0.001f);
   tParam.SetCov(14, 0.05f);
-  tParam.SetParam(sourceParam);
+  tParam.SetParam(sectorSource.Tracks()[iTrack].Param());
 
   // GPUInfo("Parameters X %f Y %f Z %f SinPhi %f DzDs %f QPt %f SignCosPhi %f", tParam.X(), tParam.Y(), tParam.Z(), tParam.SinPhi(), tParam.DzDs(), tParam.QPt(), tParam.SignCosPhi());
   if (!tParam.Rotate(angle, constants::MAX_SIN_PHI)) {
@@ -52,6 +53,9 @@ GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUT
   GPUTPCTrackLinearisation t0(tParam);
   do {
     rowIndex += direction;
+    if (rowIndex < 0 || rowIndex >= (int32_t)GPUTPCGeometry::NROWS) {
+      return 0;
+    }
     if (!tParam.TransportToX(tracker.Row(rowIndex).X(), t0, tracker.Param().bzCLight, constants::MAX_SIN_PHI)) {
       return 0; // Reuse t0 linearization until we are in the next sector
     }
@@ -63,12 +67,8 @@ GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUT
 
   float err2Y, err2Z;
   tracker.GetErrors2Seeding(rowIndex, tParam.Z(), tParam.SinPhi(), tParam.DzDs(), -1.f, err2Y, err2Z); // TODO: Use correct time for multiplicity part of error estimation
-  if (tParam.GetCov(0) < err2Y) {
-    tParam.SetCov(0, err2Y);
-  }
-  if (tParam.GetCov(2) < err2Z) {
-    tParam.SetCov(2, err2Z);
-  }
+  tParam.SetCov(0, CAMath::Max(tParam.GetCov(0), err2Y));
+  tParam.SetCov(2, CAMath::Max(tParam.GetCov(2), err2Z));
 
   calink rowHits[GPUTPCGeometry::NROWS];
   int32_t nHits = GPUTPCTrackletConstructor::GPUTPCTrackletConstructorExtrapolationTracking(tracker, smem, tParam, rowIndex, direction, 0, rowHits);
@@ -87,101 +87,60 @@ GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUT
       return 0;
     }
 
-    if (direction == 1) {
-      int32_t i = 0;
-      while (i < nHits) {
-        const calink rowHit = rowHits[rowIndex];
-        if (rowHit != CALINK_INVAL && rowHit != CALINK_DEAD_CHANNEL) {
-          // GPUInfo("New track: entry %d, row %d, hitindex %d", i, rowIndex, mTrackletRowHits[rowIndex * tracker.CommonMemory()->nTracklets]);
-          tracker.TrackHits()[hitId + i].Set(rowIndex, rowHit);
-          // if (i == 0) tParam.TransportToX(Row(rowIndex).X(), Param().bzCLight(), constants::MAX_SIN_PHI); //Use transport with new linearisation, we have changed the track in between - NOT needed, fitting will always start at outer end of the extrapolated track!
-          i++;
-        }
-        rowIndex++;
-      }
-    } else {
-      int32_t i = nHits - 1;
-      while (i >= 0) {
-        const calink rowHit = rowHits[rowIndex];
-        if (rowHit != CALINK_INVAL && rowHit != CALINK_DEAD_CHANNEL) {
-          // GPUInfo("New track: entry %d, row %d, hitindex %d", i, rowIndex, mTrackletRowHits[rowIndex * tracker.CommonMemory()->nTracklets]);
-          tracker.TrackHits()[hitId + i].Set(rowIndex, rowHit);
-          i--;
-        }
-        rowIndex--;
+    for (int32_t i = 0; i < nHits; rowIndex += direction) { // Stored in increasing row order for both directions
+      const calink rowHit = rowHits[rowIndex];
+      if (rowHit != CALINK_INVAL && rowHit != CALINK_DEAD_CHANNEL) {
+        tracker.TrackHits()[hitId + (direction == 1 ? i : nHits - 1 - i)].Set(rowIndex, rowHit);
+        // if (i == 0) tParam.TransportToX(Row(rowIndex).X(), Param().bzCLight(), constants::MAX_SIN_PHI); //Use transport with new linearisation, we have changed the track in between - NOT needed, fitting will always start at outer end of the extrapolated track!
+        i++;
       }
     }
     MemLayout::wrapper<GPUTPCTrackSkeleton, MemLayout::reference_restrict> track = tracker.Tracks()[trackId];
     track.SetParam(tParam.GetParam());
     track.SetNHits(nHits);
     track.SetFirstHitID(hitId);
-    track.SetLocalTrackId((direction == 1 ? 0x40000000 : 0) | (sourceSector << 24) | sourceLocalTrackId);
+    track.SetLocalTrackId((direction == 1 ? 0x40000000 : 0) | (sectorSource.ISector() << 24) | sectorSource.Tracks()[iTrack].LocalTrackId());
   }
 
   return (nHits >= tracker.Param().rec.tpc.extrapolationTrackingMinHits);
 }
 
-// CPU/non-specialized fallback; the real sortOnDevice call lives in GPUReconstructionCUDAKernelsSpecialize.inc.
 template <>
-GPUdii() void GPUTPCExtrapolationTracking::Thread<GPUTPCExtrapolationTracking::sort>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() tracker)
+GPUdii() void GPUTPCExtrapolationTracking::Thread<0>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() processors, int32_t iSectorLeft, int32_t iSectorRight)
+{
+  const bool isLeftToRight = (iBlock % 2) == 0;
+  const int32_t iBlockLocal = iBlock / 2;
+  const int32_t nBlocksLocal = (nBlocks + (isLeftToRight ? 1 : 0)) / 2;
+
+  GPUTPCTracker& GPUrestrict() source = processors.tpcTrackers[isLeftToRight ? iSectorLeft : iSectorRight];
+  GPUTPCTracker& GPUrestrict() target = processors.tpcTrackers[isLeftToRight ? iSectorRight : iSectorLeft];
+  const uint32_t nCandidates = isLeftToRight ? *source.NExtrapolationCandidatesRight() : *source.NExtrapolationCandidatesLeft();
+  GPUglobalref() const int32_t* GPUrestrict() candidates = isLeftToRight ? source.ExtrapolationCandidatesRight() : source.ExtrapolationCandidatesLeft();
+  const float angle = (isLeftToRight ? 1.f : -1.f) * source.Param().dAlpha;
+
+  GPUCA_SHARED_CACHE(&smem.mRows[0], target.TrackingDataRows(), GPUTPCGeometry::NROWS * sizeof(GPUTPCRow));
+  GPUbarrier();
+
+  if (target.NHitsTotal() != 0) {
+    for (uint32_t i = iBlockLocal * nThreads + iThread; i < nCandidates; i += nThreads * nBlocksLocal) {
+      const int32_t localTrackId = GPUTPCExtrapolationCandidate::GetLocalTrackId(candidates[i]);
+      const int32_t direction = GPUTPCExtrapolationCandidate::GetDirection(candidates[i]);
+      const int32_t rowIndex = GPUTPCExtrapolationCandidate::GetRowIndex(candidates[i]);
+      PerformExtrapolationTrackingRun(target, smem, source, localTrackId, rowIndex, angle, direction);
+    }
+  }
+}
+
+// Fallback; CUDA and HIP specialize this kernel to use sortOnDevice (GPUReconstructionCUDAKernelsSpecialize.inc).
+template <>
+GPUdii() void GPUTPCExtrapolationTrackingSort::Thread<0>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() tracker)
 {
 #ifndef GPUCA_SPECIALIZE_THRUST_SORTS
   if (iThread == 0 && iBlock == 0) {
-    GPUCommonAlgorithm::sortDeviceDynamic(tracker.ExtrapCandSortedIndexToLeft(), tracker.ExtrapCandSortedIndexToLeft() + *tracker.NExtrapCandToLeft(), GPUTPCExtrapolationCandidateRowIndex_comp(tracker.ExtrapCandRowIndexToLeft()));
-    GPUCommonAlgorithm::sortDeviceDynamic(tracker.ExtrapCandSortedIndexToRight(), tracker.ExtrapCandSortedIndexToRight() + *tracker.NExtrapCandToRight(), GPUTPCExtrapolationCandidateRowIndex_comp(tracker.ExtrapCandRowIndexToRight()));
+    GPUCommonAlgorithm::sortDeviceDynamic(tracker.ExtrapolationCandidatesLeft(), tracker.ExtrapolationCandidatesLeft() + *tracker.NExtrapolationCandidatesLeft(), GPUTPCExtrapolationCandidateLess());
+    GPUCommonAlgorithm::sortDeviceDynamic(tracker.ExtrapolationCandidatesRight(), tracker.ExtrapolationCandidatesRight() + *tracker.NExtrapolationCandidatesRight(), GPUTPCExtrapolationCandidateLess());
   }
 #endif
-}
-
-GPUd() void GPUTPCExtrapolationTracking::ConsumeExtrapolationCandidates(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, const GPUTPCTracker& GPUrestrict() sourceTracker, uint32_t sourceSector, GPUsharedref() GPUSharedMemory& smem, GPUTPCTracker& GPUrestrict() sectorTarget, GPUglobalref() const int32_t* candLocalTrackId, GPUglobalref() const int32_t* candRowIndex, GPUglobalref() const int8_t* candDirection, GPUglobalref() const int32_t* sortedIndex, uint32_t nCand, float angle)
-{
-  GPUglobalref() const int32_t* slotOf = sourceTracker.LocalSlotOf();
-  for (uint32_t i = iBlock * nThreads + iThread; i < nCand; i += nThreads * nBlocks) {
-    const int32_t itr = sortedIndex[i];
-    const int32_t localTrackId = candLocalTrackId[itr];
-    const int32_t slot = slotOf ? slotOf[localTrackId] : localTrackId;
-    PerformExtrapolationTrackingRun(sectorTarget, smem, sourceTracker.Tracks()[slot].Param(), localTrackId, sourceSector, candRowIndex[itr], angle, candDirection[itr]);
-  }
-}
-
-template <>
-GPUdii() void GPUTPCExtrapolationTracking::Thread<0>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() tracker)
-{
-  GPUCA_SHARED_CACHE(&smem.mRows[0], tracker.TrackingDataRows(), GPUTPCGeometry::NROWS * sizeof(GPUTPCRow));
-  GPUbarrier();
-
-  if (tracker.NHitsTotal() == 0) {
-    return;
-  }
-  uint32_t sectorLeft, sectorRight;
-  ExtrapolationTrackingSectorLeftRight(tracker.ISector(), sectorLeft, sectorRight);
-  const GPUTPCTracker& GPUrestrict() left = tracker.GetConstantMem()->tpcTrackers[sectorLeft];
-  const GPUTPCTracker& GPUrestrict() right = tracker.GetConstantMem()->tpcTrackers[sectorRight];
-
-  ConsumeExtrapolationCandidates(nBlocks, nThreads, iBlock, iThread, left, sectorLeft, smem, tracker, left.ExtrapCandLocalTrackIdToRight(), left.ExtrapCandRowIndexToRight(), left.ExtrapCandDirectionToRight(), left.ExtrapCandSortedIndexToRight(), *left.NExtrapCandToRight(), left.Param().dAlpha);
-  ConsumeExtrapolationCandidates(nBlocks, nThreads, iBlock, iThread, right, sectorRight, smem, tracker, right.ExtrapCandLocalTrackIdToLeft(), right.ExtrapCandRowIndexToLeft(), right.ExtrapCandDirectionToLeft(), right.ExtrapCandSortedIndexToLeft(), *right.NExtrapCandToLeft(), -right.Param().dAlpha);
-}
-
-GPUd() int32_t GPUTPCExtrapolationTracking::ExtrapolationTrackingSectorOrder(int32_t iSector)
-{
-  iSector++;
-  if (iSector == GPUTPCGeometry::NSECTORS / 2) {
-    iSector = 0;
-  }
-  if (iSector == GPUTPCGeometry::NSECTORS) {
-    iSector = GPUTPCGeometry::NSECTORS / 2;
-  }
-  return iSector;
-}
-
-GPUd() void GPUTPCExtrapolationTracking::ExtrapolationTrackingSectorLeftRight(uint32_t iSector, uint32_t& left, uint32_t& right)
-{
-  left = (iSector + (GPUTPCGeometry::NSECTORS / 2 - 1)) % (GPUTPCGeometry::NSECTORS / 2);
-  right = (iSector + 1) % (GPUTPCGeometry::NSECTORS / 2);
-  if (iSector >= (int32_t)GPUTPCGeometry::NSECTORS / 2) {
-    left += GPUTPCGeometry::NSECTORS / 2;
-    right += GPUTPCGeometry::NSECTORS / 2;
-  }
 }
 
 template <>

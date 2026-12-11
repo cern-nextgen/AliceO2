@@ -20,6 +20,7 @@
 #include "GPUCommonMath.h"
 #include "GPUCommonAlgorithm.h"
 #include "GPUTPCSectorDebugSortKernels.h"
+#include "GPUTPCExtrapolationCandidate.h"
 
 using namespace o2::gpu;
 
@@ -107,15 +108,22 @@ GPUdii() void GPUTPCSectorDebugSortKernels::Thread<GPUTPCSectorDebugSortKernels:
   };
   GPUCommonAlgorithm::sortDeviceDynamic(tracker.Tracks(), tracker.Tracks() + tracker.CommonMemory()->nLocalTracks, sorter);
   GPUCommonAlgorithm::sortDeviceDynamic(tracker.Tracks() + tracker.CommonMemory()->nLocalTracks, tracker.Tracks() + *tracker.NTracks(), sorter);
-}
 
-// CPU backend forces nThreads == 1 for any kernel (GPUReconstructionCPU.cxx), so this can't be
-// folded into Thread<sectorTracks> above and still parallelize across more than one CPU host thread.
-template <>
-GPUdii() void GPUTPCSectorDebugSortKernels::Thread<GPUTPCSectorDebugSortKernels::localSlotOf>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() tracker)
-{
-  const uint32_t nLocalTracks = tracker.CommonMemory()->nLocalTracks;
-  for (uint32_t i = iBlock * nThreads + iThread; i < nLocalTracks; i += nBlocks * nThreads) {
-    tracker.LocalSlotOf()[tracker.Tracks()[i].LocalTrackId()] = i;
+  if (tracker.Param().rec.tpc.extrapolationTracking && tracker.DebugSortedIndex() != nullptr) {
+    for (int32_t r = 0; r < tracker.CommonMemory()->nLocalTracks; r++) {
+      tracker.DebugSortedIndex()[tracker.Tracks()[r].LocalTrackId()] = r;
+    }
+    for (uint32_t i = 0; i < *tracker.NExtrapolationCandidatesRight(); ++i) {
+      const int32_t extrapolationCandidate = tracker.ExtrapolationCandidatesRight()[i];
+      const int32_t r = tracker.DebugSortedIndex()[GPUTPCExtrapolationCandidate::GetLocalTrackId(extrapolationCandidate)];
+      const int32_t direction = GPUTPCExtrapolationCandidate::GetDirection(extrapolationCandidate);
+      tracker.ExtrapolationCandidatesRight()[i] = GPUTPCExtrapolationCandidate::Pack(r, direction, GPUTPCExtrapolationCandidate::GetRowIndex(extrapolationCandidate));
+    }
+    for (uint32_t i = 0; i < *tracker.NExtrapolationCandidatesLeft(); ++i) {
+      const int32_t extrapolationCandidate = tracker.ExtrapolationCandidatesLeft()[i];
+      const int32_t r = tracker.DebugSortedIndex()[GPUTPCExtrapolationCandidate::GetLocalTrackId(extrapolationCandidate)];
+      const int32_t direction = GPUTPCExtrapolationCandidate::GetDirection(extrapolationCandidate);
+      tracker.ExtrapolationCandidatesLeft()[i] = GPUTPCExtrapolationCandidate::Pack(r, direction, GPUTPCExtrapolationCandidate::GetRowIndex(extrapolationCandidate));
+    }
   }
 }

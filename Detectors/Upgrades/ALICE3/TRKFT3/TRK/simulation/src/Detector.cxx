@@ -132,14 +132,12 @@ void Detector::configMLOT()
       const std::vector<int> nMods{11, 11, 11, 11, 11, 22, 22, 22};
       const std::vector<float> stagOffsets{0.f, 0.f, 0.f, 1.17f, 0.89f};
 
-      // OT radii chosen at the top of a stave-count band, where the paving closes with
-      // ~1.5-1.9 mm of neighbour overlap; the outermost also clears TRKServices::sOTShellRMin.
+      // OT: L9/L10 radii from the mechanical CAD, L8 at 442 mm; staves per ring (15/21/28 per quarter barrel)
       std::vector<float> rInnReal = rInn;
-      rInnReal[constants::ML::nLayers + 0] = 44.0f;
-      rInnReal[constants::ML::nLayers + 1] = 61.5f;
-      rInnReal[constants::ML::nLayers + 2] = 79.3f;
-      // OT counts are informational: TRKOTLayerRealistic derives its own from the radius.
-      const std::vector<int> nStaves{10, 14, 18, 26, 38, 30, 42, 54};
+      rInnReal[constants::ML::nLayers + 0] = 44.2f;
+      rInnReal[constants::ML::nLayers + 1] = 62.0f;
+      rInnReal[constants::ML::nLayers + 2] = 82.0f;
+      const std::vector<int> nStaves{10, 14, 18, 26, 38, 30, 42, 56};
 
       LOGP(warning, "Loading simplified-realistic configuration for ALICE3 TRK");
       for (int i{0}; i < constants::ML::nLayers + constants::OT::nLayers; ++i) {
@@ -225,6 +223,10 @@ void Detector::configFromFile(std::string fileName)
         // tmpBuff[4] = nMods
         // tmpBuff[5] = stagOffset (required ONLY for ML)
         // tmpBuff[6] = matBudgetMode (optional, default = Thickness)
+        // tmpBuff[7] = rInnRow (optional, ML only, default = 0): which staves of a staggered layer sit at
+        //              rInn, 0 = even, 1 = odd (needs tmpBuff[6]); in the flipped layer the rInn row is the outer one
+        // tmpBuff[8] = phiOffset (optional, ML only, default = 0): rotation of all the staves of the layer about
+        //              the beam axis, in degrees, counterclockwise as phi (needs tmpBuff[6] and tmpBuff[7])
 
         // Base parameters for all segmented layers (at least 5 needed)
         if (tmpBuff.size() < 5) {
@@ -250,8 +252,10 @@ void Detector::configFromFile(std::string fileName)
           if (tmpBuff.size() >= 7) {
             matBudgetMode = static_cast<MatBudgetParamMode>(static_cast<int>(tmpBuff[6]));
           }
+          const int rInnRow = (tmpBuff.size() >= 8) ? static_cast<int>(tmpBuff[7]) : 0;
+          const float phiOffset = (tmpBuff.size() >= 9) ? tmpBuff[8] : 0.f;
 
-          mLayers.push_back(std::make_unique<TRKMLLayer>(layerCount, name, rInn, stagOffset, tiltAngle, nStaves, nMods, thick, matBudgetMode));
+          mLayers.push_back(std::make_unique<TRKMLLayer>(layerCount, name, rInn, stagOffset, tiltAngle, nStaves, nMods, thick, matBudgetMode, rInnRow, phiOffset));
         } else {
           // OT layers do NOT have stagOffset. The optional mode is at index 5.
           if (tmpBuff.size() >= 6) {
@@ -331,19 +335,25 @@ void Detector::createMaterials()
   float aCf[2] = {12.0107, 1.00794};
   float zCf[2] = {6., 1.};
 
-  // FPC: Kapton+Cu effective mixture, X0 ~ 5 cm
-  float aFpc[2] = {63.546f, 12.0107f}; // Cu, C (Kapton proxy)
-  float zFpc[2] = {29.f, 6.f};
-  float wFpc[2] = {0.40f, 0.60f};
-  float dFpc = 3.4f;
+  // FPC: constants::OT::fpc::nCopperLayers fully filled copper layers, the rest of the thickness polyimide
+  // (Kapton, C22H10N2O5, 1.42 g/cm3). Two 18 um layers in 0.2 mm: 58 % Cu by weight, 2.78 g/cm3, X0 = 6.5 cm
+  const double fpcCu = constants::OT::fpc::nCopperLayers * constants::OT::fpc::copperThickness;
+  const double fpcCuMass = fpcCu * 8.96, fpcPiMass = (constants::OT::fpc::thickness - fpcCu) * 1.42;
+  const float fpcPi = fpcPiMass / (fpcCuMass + fpcPiMass);
+  float aFpc[5] = {63.546f, 12.0107f, 1.00794f, 14.0067f, 15.9994f}; // Cu, C, H, N, O
+  float zFpc[5] = {29.f, 6.f, 1.f, 7.f, 8.f};
+  float wFpc[5] = {1.f - fpcPi, 0.6911f * fpcPi, 0.0264f * fpcPi, 0.0733f * fpcPi, 0.2092f * fpcPi};
+  float dFpc = (fpcCuMass + fpcPiMass) / constants::OT::fpc::thickness;
 
-  // ZIF connector: LCP+Cu effective mixture, X0 ~ 2.9 cm
-  float aLcpCu[2] = {63.546f, 12.0107f};
-  float zLcpCu[2] = {29.f, 6.f};
-  float wLcpCu[2] = {0.60f, 0.40f};
-  float dLcpCu = 5.5f;
+  // OT module connector (Hirose FH29DJ-120S-0.2SHW), smeared over its envelope (25.82 x 4.55 x 1.2 mm):
+  // 0.23 g, of which ~60% is the PPS insulator (with 40% glass fibre) and ~40% the phosphor bronze
+  // (Cu94 Sn6) contacts and metal fittings. X0 = 11.8 cm. The envelope is made twice as thick (see connector::thickness).
+  float aConn[7] = {12.0107f, 1.00794f, 32.065f, 28.0855f, 15.9994f, 63.546f, 118.71f}; // C, H, S, Si, O, Cu, Sn
+  float zConn[7] = {6.f, 1.f, 16.f, 14.f, 8.f, 29.f, 50.f};
+  float wConn[7] = {0.2398f, 0.0133f, 0.1066f, 0.1121f, 0.1282f, 0.3760f, 0.0240f};
+  float dConn = 1.63f;
 
-  // SMD capacitors: BaTiO3 ceramic, X0 ~ 1.9 cm
+  // SMD capacitors: BaTiO3 ceramic, X0 = 1.86 cm
   float aBaTiO3[3] = {137.327f, 47.867f, 15.9994f};
   float zBaTiO3[3] = {56.f, 22.f, 8.f};
   float wBaTiO3[3] = {0.5879f, 0.2054f, 0.2067f};
@@ -355,26 +365,41 @@ void Detector::createMaterials()
   float wFr4[4] = {0.2804f, 0.3836f, 0.3040f, 0.0320f};
   float dFr4 = 1.85f;
 
+  // Lead-free SAC305 solder (Sn96.5 Ag3.0 Cu0.5 by weight) of the SMD joints on the OT FPC, X0 ~ 1.2 cm
+  float aSolder[3] = {118.71f, 107.868f, 63.546f};
+  float zSolder[3] = {50.f, 47.f, 29.f};
+  float wSolder[3] = {0.965f, 0.030f, 0.005f};
+  float dSolder = 7.38f;
+
+  // Packaged ICs and optical modules of the OT end-of-stave card (lpGBT, bPOL12V, VTRx+): silica-filled
+  // mould and substrate, silicon, solder balls and copper. Density and X0 (6.5 cm) are set so that a
+  // 1 mm lpGBT is 0.25 g and 1.5 % x/X0, as in the EoS card design study.
+  float aPackage[6] = {28.0855f, 15.9994f, 12.0107f, 1.00794f, 63.546f, 118.71f}; // Si, O, C, H, Cu, Sn
+  float zPackage[6] = {14.f, 8.f, 6.f, 1.f, 29.f, 50.f};
+  float wPackage[6] = {0.3337f, 0.2978f, 0.1080f, 0.0105f, 0.1500f, 0.1000f};
+  float dPackage = 3.09f;
+
   o2::base::Detector::Mixture(1, "AIR$", aAir, zAir, dAir, 4, wAir);
   o2::base::Detector::Medium(1, "AIR$", 1, 0, ifield, fieldm, tmaxfdAir, stemaxAir, deemaxAir, epsilAir, stminAir);
 
   o2::base::Detector::Material(3, "SILICON$", 0.28086E+02, 0.14000E+02, 0.23300E+01, 0.93600E+01, 0.99900E+03);
   o2::base::Detector::Medium(3, "SILICON$", 3, 0, ifield, fieldm, tmaxfdSi, stemaxSi, deemaxSi, epsilSi, stminSi);
 
-  // Carbon fibre: density tuned so X0 ~ 27 cm
+  // Carbon fibre: carbon at 1.45 g/cm3, X0 = 29.3 cm (the radiation length argument is not used)
   o2::base::Detector::Material(4, "CARBONFIBER$", 12.0107f, 6.f, 1.45f, 27.0f, 999.f);
   o2::base::Detector::Medium(4, "CARBONFIBER$", 4, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
 
-  o2::base::Detector::Mixture(5, "FPC$", aFpc, zFpc, dFpc, 2, wFpc);
+  o2::base::Detector::Mixture(5, "FPC$", aFpc, zFpc, dFpc, 5, wFpc);
   o2::base::Detector::Medium(5, "FPC$", 5, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
 
-  o2::base::Detector::Mixture(6, "LCPCU$", aLcpCu, zLcpCu, dLcpCu, 2, wLcpCu);
-  o2::base::Detector::Medium(6, "LCPCU$", 6, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
+  o2::base::Detector::Mixture(6, "CONNECTOR$", aConn, zConn, dConn, 7, wConn);
+  o2::base::Detector::Medium(6, "CONNECTOR$", 6, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
 
   o2::base::Detector::Mixture(7, "BATIO3$", aBaTiO3, zBaTiO3, dBaTiO3, 3, wBaTiO3);
   o2::base::Detector::Medium(7, "BATIO3$", 7, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
 
-  // PEEK polymer for mounting brackets: X0 ~ 20 cm
+  // PEEK polymer for the module lugs, the stave holders and the end pieces. The radiation length
+  // argument is not used: X0 = 32.2 cm follows from A, Z and density (real PEEK, C19H12O3: 31.5 cm)
   o2::base::Detector::Material(8, "PEEK$", 12.0107f, 6.f, 1.32f, 20.0f, 999.f);
   o2::base::Detector::Medium(8, "PEEK$", 8, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
 
@@ -384,6 +409,12 @@ void Detector::createMaterials()
   // Copper planes of the end-of-stave cards: X0 = 1.436 cm
   o2::base::Detector::Material(10, "COPPER$", 63.546f, 29.f, 8.96f, 1.436f, 999.f);
   o2::base::Detector::Medium(10, "COPPER$", 10, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
+
+  o2::base::Detector::Mixture(11, "SOLDER$", aSolder, zSolder, dSolder, 3, wSolder);
+  o2::base::Detector::Medium(11, "SOLDER$", 11, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
+
+  o2::base::Detector::Mixture(12, "PACKAGE$", aPackage, zPackage, dPackage, 6, wPackage);
+  o2::base::Detector::Medium(12, "PACKAGE$", 12, 0, ifield, fieldm, tmaxfdPas, stemaxPas, deemaxPas, epsilPas, stminPas);
 }
 
 void Detector::createGeometry()
@@ -412,6 +443,10 @@ void Detector::createGeometry()
   auto& trkPars = TRKBaseParam::Instance();
 
   o2::trk::clearVDSensorRegistry();
+
+  if (trkPars.irisOpenFraction > 0.f && (trkPars.layoutVD == kIRISFullCyl || trkPars.layoutVD == kIRISFullCyl3InclinedWalls)) {
+    LOG(fatal) << "TRKBase.irisOpenFraction > 0 (open IRIS) is only available for the petal layouts (kIRIS4, kIRIS5, kIRIS4a), not for layout " << static_cast<int>(trkPars.layoutVD);
+  }
 
   switch (trkPars.layoutVD) {
     case kIRIS4:

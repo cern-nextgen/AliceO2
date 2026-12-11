@@ -30,20 +30,6 @@ class CalDet;
 namespace o2::gpu
 {
 
-template <typename T>
-struct TPCPadGainCorrectionStepNum {
-};
-
-template <>
-struct TPCPadGainCorrectionStepNum<uint8_t> {
-  static GPUglobalconstexpr() int32_t value = 254;
-};
-
-template <>
-struct TPCPadGainCorrectionStepNum<uint16_t> {
-  static GPUglobalconstexpr() int32_t value = 65534;
-};
-
 struct TPCPadGainCalib {
  public:
 #ifndef GPUCA_GPUCODE
@@ -104,7 +90,8 @@ struct TPCPadGainCalib {
    public:
     float mMinCorrectionFactor = 0.f;
     float mMaxCorrectionFactor = 2.f;
-    GPUglobalconstexpr() static int32_t NumOfSteps = TPCPadGainCorrectionStepNum<T>::value;
+    static_assert(sizeof(T) == 1 || sizeof(T) == 2, "Pad gain correction needs 8 or 16 bit steps");
+    GPUglobalconstexpr() static int32_t NumOfSteps = (1 << (8 * sizeof(T))) - 2; // 254 / 65534 for uint8_t / uint16_t
 
     GPUdi() SectorPadGainCorrection()
     {
@@ -123,13 +110,13 @@ struct TPCPadGainCalib {
 
     GPUd() void reset()
     {
-      for (uint16_t p = 0; p < TPC_REAL_PADS_IN_SECTOR; p++) {
+      for (uint16_t p = 0; p < tpccf::TPC_REAL_PADS_IN_SECTOR; p++) {
         set(p, 1.0f);
       }
     }
 
    private:
-    T mGainCorrection[TPC_REAL_PADS_IN_SECTOR];
+    T mGainCorrection[tpccf::TPC_REAL_PADS_IN_SECTOR];
 
     GPUd() T pack(float f) const
     {

@@ -13,10 +13,10 @@
 /// \author Christian Sonnabend
 
 #include "GPUReconstruction.h"
-#include "ML/3rdparty/GPUORTFloat16.h"
 #include "GPUTPCNNClusterizer.h"
 #include "GPUSettings.h"
 #include "GPUCommonLogger.h"
+#include <format>
 
 using namespace o2::gpu;
 
@@ -68,13 +68,7 @@ void* GPUTPCNNClusterizer::setIOPointers(void* mem)
 
   if (mNnClusterizerVerbosity > 2) {
     if (mNnClusterizerVerbosity > 3) {
-      auto fmt = [](size_t bytes) -> const char* {
-        static char buf[64];
-        double mb = (double)bytes / (1024.0 * 1024.0);
-        int n = snprintf(buf, sizeof(buf), "%zu bytes (%.3f MB)", bytes, mb);
-        (void)n;
-        return buf;
-      };
+      auto fmt = [](size_t bytes) { return std::format("{} bytes ({:.3f} MB)", bytes, (double)bytes / (1024.0 * 1024.0)); };
 
       // Element counts (number of array entries, not bytes)
       size_t elemsClusterFlags = (mClusterFlags && mNnClusterizerBatchedMode > 0) ? (size_t)2 * mNnClusterizerBatchedMode : 0;
@@ -135,14 +129,7 @@ void* GPUTPCNNClusterizer::setIOPointers(void* mem)
     // Compute allocated bytes (difference between advanced pointer and start pointer)
     size_t allocatedBytes = static_cast<size_t>(reinterpret_cast<uintptr_t>(mem) - reinterpret_cast<uintptr_t>(startMem));
     double allocatedMB = static_cast<double>(allocatedBytes) / (1024.0 * 1024.0);
-    {
-      char allocMsg[256];
-      int nn = snprintf(allocMsg, sizeof(allocMsg),
-                        "(NNCLUS, GPUTPCNNClusterizer, this=%p) Total scratch allocation in setIOPointers: %zu bytes (%.3f MB)",
-                        (void*)this, (size_t)allocatedBytes, allocatedMB);
-      (void)nn;
-      LOG(info) << allocMsg;
-    }
+    LOG(info) << std::format("(NNCLUS, GPUTPCNNClusterizer, this={}) Total scratch allocation in setIOPointers: {} bytes ({:.3f} MB)", (void*)this, allocatedBytes, allocatedMB);
   }
 
   return mem;

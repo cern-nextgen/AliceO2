@@ -26,7 +26,6 @@ using namespace o2::gpu;
 GPUd() void GPUTPCCompressionTrackModel::Init(float x, float y, float z, float alpha, uint8_t qPt, const GPUParam& GPUrestrict() param)
 {
   mProp.SetMaterialTPC();
-  mProp.SetMaxSinPhi(constants::MAX_SIN_PHI);
   mProp.SetSeedingErrors(true); // Larger errors for seeds, better since we don't start with good hypothesis
   mProp.SetFitInProjections(true);
   mProp.SetPropagateBzOnly(true);
@@ -542,7 +541,7 @@ GPUd() int32_t GPUTPCCompressionTrackModel::rotateToAlpha(float newAlpha)
 GPUd() int32_t GPUTPCCompressionTrackModel::propagateToXBzLightNoUpdate(PhysicalTrackModel& t, float x, float Bz, float& dLp)
 {
   //
-  // transport the track to X=x in magnetic field B = ( 0, 0, Bz[kG*0.000299792458] )
+  // transport the track to X=x in magnetic field B = ( 0, 0, Bz[kG*kCLight] )
   // dLp is a return value == path length / track momentum [cm/(GeV/c)]
   // the method returns error code (0 == no error)
   //
@@ -888,10 +887,7 @@ GPUd() float GPUTPCCompressionTrackModel::approximateBetheBloch(float beta2)
 
 GPUd() void GPUTPCCompressionTrackModel::getClusterErrors2(int32_t iRow, float z, float sinPhi, float DzDs, float& ErrY2, float& ErrZ2) const
 {
-  int32_t rowType = iRow < 97 ? (iRow < 63 ? 0 : 1) : (iRow < 127 ? 2 : 3);
-  if (rowType > 2) {
-    rowType = 2; // TODO: Add type 3
-  }
+  const int32_t rowType = iRow < 63 ? 0 : (iRow < 97 ? 1 : 2); // No region 3 to be compatible with old data, Rows >= 127 use the parameters of the third region
   constexpr float tpcLength = 250.f - 0.275f;
   z = CAMath::Abs(tpcLength - CAMath::Abs(z));
   float s2 = sinPhi * sinPhi;

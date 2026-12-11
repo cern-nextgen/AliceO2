@@ -45,6 +45,14 @@ class GPUTPCGMBorderTrack
   GPUd() void SetZOffsetLinear(float v) { mZOffsetLinear = v; }
   GPUd() void SetCov(int32_t i, float x) { mC[i] = x; }
   GPUd() void SetCovD(int32_t i, float x) { mD[i] = x; }
+  GPUd() void SetFlipped()
+  {
+    mP[2] = -mP[2];
+    mP[3] = -mP[3];
+    mP[4] = -mP[4];
+    mD[0] = -mD[0];
+    mD[1] = -mD[1];
+  }
 
   GPUd() static bool CheckChi2(float x1, float y1, float cx1, float cxy1, float cy1, float x2, float y2, float cx2, float cxy2, float cy2, float chi2cut)
   {
@@ -87,24 +95,12 @@ class GPUTPCGMBorderTrack
   GPUd() void LimitCov()
   {
     // TODO: Why are Cov entries so large?
+    for (int32_t i = 0; i < 4; i++) {
+      mC[i] = CAMath::Min(mC[i], i < 2 ? 5.f : 0.5f);
+    }
+    mC[4] = CAMath::Min(mC[4], CAMath::Max(0.5f, mP[4] * mP[4] * 0.25f));
     for (int32_t i = 0; i < 2; i++) {
-      if (mC[i] > 5.f) {
-        mC[i] = 5.f;
-      }
-    }
-    for (int32_t i = 2; i < 4; i++) {
-      if (mC[i] > 0.5f) {
-        mC[i] = 0.5f;
-      }
-    }
-    float maxCov4 = CAMath::Max(0.5f, mP[4] * mP[4] * 0.25f);
-    if (mC[4] > maxCov4) {
-      mC[4] = maxCov4;
-    }
-    for (int32_t i = 0; i < 2; i++) {
-      if (mD[i] > 0.5f) {
-        mD[i] = 0.5f;
-      }
+      mD[i] = CAMath::Min(mD[i], 0.5f);
     }
     if (mD[0] * mD[0] > mC[0] * mC[2]) {
       mD[0] = 0.f;

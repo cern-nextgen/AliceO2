@@ -21,6 +21,9 @@
 #include <vector>
 #include <unordered_map>
 #include <mutex>
+#include <array>
+#include <memory>
+#include <string>
 #include <utils/vecpod.h>
 
 namespace o2::gpu
@@ -31,8 +34,6 @@ class GPUDisplayBackendVulkan : public GPUDisplayBackend
  public:
   GPUDisplayBackendVulkan();
   ~GPUDisplayBackendVulkan() override;
-
-  uint32_t DepthBits() override;
 
  protected:
   struct SwapChainSupportDetails {
@@ -81,8 +82,6 @@ class GPUDisplayBackendVulkan : public GPUDisplayBackend
   void cmdPushDescriptors(vk::CommandBuffer commandBuffer, vk::PipelineLayout layout, const VulkanBuffer& ubo, vk::ImageView textureView = {}); // Push descriptors: UBO at binding 0, optional texture at binding 2
   void pointSizeFactor(float factor) override;
   void lineWidthFactor(float factor) override;
-  bool useNativeSmoothLines() const;
-  bool useSmoothLineShader() const;
   bool canLimitToVSync() const override { return true; } // Present wait
   void waitPresentFences();
   void resizeScene(uint32_t width, uint32_t height) override;
@@ -116,17 +115,21 @@ class GPUDisplayBackendVulkan : public GPUDisplayBackend
   void createDevice();
   void loadShaders();
   void createTextureSampler();
-  void createCommandBuffers();
+  void createCommandBuffersForImages();
   void createSemaphores();
+  void createSemaphoresForImages();
   void createUniformLayoutsAndBuffers();
+  void createUniformLayoutsAndBuffersForImages();
   void createSwapChain(vk::SwapchainKHR oldSwapChain = {});
   void createOffscreenBuffers(bool forScreenshot = false, bool forMixing = false);
   void createPipeline();
   void clearDevice();
   void clearTextureSampler();
-  void clearCommandBuffers();
+  void clearCommandBuffersForImages();
   void clearSemaphores();
+  void clearSemaphoresForImages();
   void clearUniformLayoutsAndBuffers();
+  void clearUniformLayoutsAndBuffersForImages();
   void clearOffscreenBuffers();
   void clearSwapChain(bool keepSwapChain = false);
   void clearPipeline();
@@ -136,7 +139,9 @@ class GPUDisplayBackendVulkan : public GPUDisplayBackend
   void addFontSymbol(int32_t symbol, int32_t sizex, int32_t sizey, int32_t offsetx, int32_t offsety, int32_t advance, void* data) override;
   void initializeTextDrawing() override;
   void clearFontSymbols() override;
-  void OpenGLPrint(const char* s, float x, float y, float* color, float scale) override;
+  void GLPrintText(const char* s, float x, float y, float* color, float scale, uint32_t nCharacters) override;
+  void GLDrawQuad(const float (&corners)[4][2], const float* color) override;
+  void addTextDrawCommand(size_t firstVertex, const float* color); // Draw the text vertices from firstVertex on with this color
 
   uint32_t mGraphicsFamily;
   SwapChainSupportDetails mSwapChainDetails;
@@ -153,7 +158,7 @@ class GPUDisplayBackendVulkan : public GPUDisplayBackend
   vk::SwapchainKHR mSwapChain;
   bool mMustUpdateSwapChain = false;
   uint8_t mSwapChainSuboptimal = 0; // Bitmask if last acquire / present / ... returned SUBOPTIMAL: recreate only on the first one
-  bool mFrameSkipped = false;       // No image acquired in this frame (timeout)
+  bool mFrameSkipped = false;
   void handleSwapChainResult(vk::Result retVal, uint8_t suboptimalBit);
   std::vector<vk::Image> mSwapChainImages;
   std::vector<vk::ImageView> mSwapChainImageViews;
@@ -218,18 +223,17 @@ class GPUDisplayBackendVulkan : public GPUDisplayBackend
   bool mStencilSupported = false;
   float mMaxLineWidth = 1.f, mMaxPointSize = 1.f;
   bool mStrictLines = false;              // Wide lines are rectangles, not parallelograms
-  bool mSmoothLinesSupported = false;     // Optional Vulkan 1.4 feature smoothLines
   bool mFifoLatestReadySupported = false; // Optional present mode FIFO_LATEST_READY (VK_KHR / VK_EXT_present_mode_fifo_latest_ready)
 
   vk::SampleCountFlagBits mMSAASampleCount = vk::SampleCountFlagBits::e16;
   bool mZActive = false;
-  bool mSmoothLines = false;
   bool mPresentModeErrorShown = false;
   bool mPresentModeForVSyncLimit = false; // Swapchain created with FIFO for the refresh rate FPS limit
   std::vector<vk::Fence> mPresentFences;  // Per swapchain image, signaled when its last present is done (swapchain_maintenance1)
   uint64_t mLastPresentId = 0;            // Last present ID of the current swapchain, 0 = none
   bool mDownsampleFSAA = false;
   bool mMixingSupported = 0;
+  bool mOffscreenForScreenshot = false; // Downsample images created with transfer source usage for screenshots
 
   VulkanBuffer mMixingTextureVertexArray;
 };

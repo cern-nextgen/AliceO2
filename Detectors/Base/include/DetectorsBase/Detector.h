@@ -42,6 +42,8 @@
 
 #include <fairmq/FwdDecls.h>
 
+class TParticle;
+
 namespace o2::base
 {
 
@@ -183,6 +185,13 @@ class Detector : public FairDetector
     return trackID + (trackID < nprimaries ? primaryOffset : secondaryOffset);
   }
 
+  // Hook called at the end of the transport of an event (or of a sub-event in a simulation worker),
+  // before the hits are written/shipped. It receives the primaries of the (sub-)event and allows
+  // detectors to create hits directly from them (fast simulation without transport).
+  // Only detectors returning true from hasFinishEventHook() are considered (queried once, at the first event).
+  virtual void finishEventHook(const std::vector<TParticle>& /*primaries*/) {}
+  virtual bool hasFinishEventHook() const { return false; }
+
   // interfaces to attach properly encoded hit information to a FairMQ message
   // and to decode it
   virtual void attachHits(fair::mq::Channel&, fair::mq::Parts&) = 0;
@@ -218,6 +227,9 @@ class Detector : public FairDetector
   // (in our case after forking off from the main simulation setup
   // ... for things that should be setup in each simulation worker separately)
   virtual void initializeLate() = 0;
+
+  /// whether this detector may run in multithreaded Geant4, with one clone per worker thread
+  virtual bool isMTSafe() const { return false; }
 
   /// helper wrapper function to register a geometry volume given by name with FairRoot
   /// @returns The MonteCarlo ID for the volume
@@ -333,6 +345,10 @@ class DetImpl : public o2::base::Detector
  public:
   // offer same constructors as base
   using Detector::Detector;
+
+  /// copy for a worker thread of multithreaded Geant4; the copy creates its own hit buffers in initializeLate
+  DetImpl(const DetImpl& rhs) : Detector(rhs) {}
+  DetImpl& operator=(const DetImpl&) = delete;
 
   // default implementation for getHitBranchNames
   std::string getHitBranchNames(int probe) const override

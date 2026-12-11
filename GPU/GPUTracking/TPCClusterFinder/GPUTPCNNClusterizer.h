@@ -15,12 +15,13 @@
 #ifndef O2_GPUTPCNNCLUSTERIZER_H
 #define O2_GPUTPCNNCLUSTERIZER_H
 
+#include "GPUCommonMath.h"
 #include "CfChargePos.h"
 #include "GPUProcessor.h"
 
 namespace o2::OrtDataType
 {
-struct Float16_t;
+using Float16_t = o2::gpu::GPUCommonMath::half_t;
 }
 
 namespace o2::gpu
@@ -55,8 +56,8 @@ class GPUTPCNNClusterizer : public GPUProcessor
   int32_t mNnClusterizerModelClassNumOutputNodes = -1;
   int32_t mNnClusterizerModelReg1NumOutputNodes = -1;
   int32_t mNnClusterizerModelReg2NumOutputNodes = -1;
-  int32_t mNnInferenceInputDType = 0;  // 0: float16, 1: float32
-  int32_t mNnInferenceOutputDType = 0; // 0: float16, 1: float32
+  int32_t mNnInferenceInputDType = 0;  // 0: float32, 1: float16
+  int32_t mNnInferenceOutputDType = 0; // 0: float32, 1: float16
   int32_t mISector = -1;
   int32_t mDeviceId = -1;
 

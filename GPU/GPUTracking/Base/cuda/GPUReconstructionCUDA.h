@@ -19,6 +19,7 @@
 #include "GPUCommonAlgorithm.h"
 #include <vector>
 #include <string>
+#include <memory>
 
 #ifdef _WIN32
 extern "C" __declspec(dllexport) o2::gpu::GPUReconstruction* GPUReconstruction_Create_CUDA(const o2::gpu::GPUSettingsDeviceBackend& cfg);
@@ -42,6 +43,7 @@ class GPUReconstructionCUDA : public GPUReconstructionProcessing::KernelInterfac
   ~GPUReconstructionCUDA() override;
 
   void PrintKernelOccupancies() override;
+  bool backendSupportsRTC() const override { return true; }
   virtual int32_t GPUChkErrInternal(const int64_t retval, const char* file, int32_t line) const override;
 
   template <class T, int32_t I = 0, typename... Args>
@@ -55,6 +57,7 @@ class GPUReconstructionCUDA : public GPUReconstructionProcessing::KernelInterfac
   friend GPUh() void GPUCommonAlgorithm::sortOnDevice(auto* rec, int32_t stream, T* begin, size_t N, const S& comp, void* tempMemExternal, size_t tempSizeExternal);
 
  protected:
+  std::unique_ptr<GPUReconstructionCUDAInternals> mInternalsOwner;
   GPUReconstructionCUDAInternals* mInternals;
 
   int32_t InitDevice_Runtime() override;
@@ -88,8 +91,9 @@ class GPUReconstructionCUDA : public GPUReconstructionProcessing::KernelInterfac
 
  private:
   int32_t genRTC(std::string& filename, uint32_t& nCompile);
-  void getRTCKernelCalls(std::vector<std::string>& kernels);
+  void getGPURTCBackendCode(std::vector<std::string>& kernels, std::vector<std::string>& macroDefinitions); // Kernel calls and device macros for the RTC code, stringified with the backend's device macros
   void genAndLoadRTC();
+  void loadRTCParameters();
   void loadKernelModules(bool perKernel);
   const char *mRtcSrcExtension = ".src", *mRtcBinExtension = ".o";
 };

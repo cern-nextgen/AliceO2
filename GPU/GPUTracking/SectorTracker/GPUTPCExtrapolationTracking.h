@@ -17,50 +17,48 @@
 
 #include "GPUGeneralKernels.h"
 #include "GPUConstantMem.h"
-#include "GPUTPCBaseTrackParam.h"
 
 namespace o2::gpu
 {
 class GPUTPCTracker;
 
-// Named functor, not a lambda -- NVCC rejects a lambda here (GPUReconstructionCUDAKernelsSpecialize.inc).
-struct GPUTPCExtrapolationCandidateRowIndex_comp {
-  const int32_t* const mRowIndex;
-  GPUhd() GPUTPCExtrapolationCandidateRowIndex_comp(const int32_t* rowIndex) : mRowIndex(rowIndex) {}
-  GPUd() bool operator()(int32_t a, int32_t b) const { return mRowIndex[a] < mRowIndex[b]; }
-};
-
 class GPUTPCExtrapolationTracking : public GPUKernelTemplate
 {
  public:
-  enum K { defaultKernel = 0,
-           sort = 1 };
-
   struct GPUSharedMemory {
     GPUCA_SHARED_STORAGE(GPUTPCRow mRows[GPUTPCGeometry::NROWS]);
   };
 
-  typedef GPUconstantref() GPUTPCTracker processorType;
+  using processorType = GPUconstantref() GPUConstantMem;
+  GPUhdi() constexpr static gpudatatypes::RecoStep GetRecoStep() { return gpudatatypes::RecoStep::TPCSectorTracking; }
+  GPUhdi() static processorType* Processor(GPUConstantMem& processors)
+  {
+    return &processors;
+  }
+  template <int32_t iKernel = GPUKernelTemplate::defaultKernel>
+  GPUd() static void Thread(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& processors, int32_t iSectorLeft, int32_t iSectorRight);
+
+ private:
+  GPUd() static int32_t PerformExtrapolationTrackingRun(GPUTPCTracker& tracker, GPUsharedref() GPUSharedMemory& smem, const GPUTPCTracker& sectorSource, int32_t iTrack, int32_t rowIndex, float angle, int32_t direction);
+};
+
+class GPUTPCExtrapolationTrackingSort : public GPUKernelTemplate
+{
+ public:
+  using processorType = GPUTPCTracker;
   GPUhdi() constexpr static gpudatatypes::RecoStep GetRecoStep() { return gpudatatypes::RecoStep::TPCSectorTracking; }
   GPUhdi() static processorType* Processor(GPUConstantMem& processors)
   {
     return processors.tpcTrackers;
   }
-  template <int32_t iKernel = defaultKernel>
+  template <int32_t iKernel = GPUKernelTemplate::defaultKernel>
   GPUd() static void Thread(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& tracker);
-
-  GPUd() static int32_t ExtrapolationTrackingSectorOrder(int32_t iSector);
-  GPUd() static void ExtrapolationTrackingSectorLeftRight(uint32_t iSector, uint32_t& left, uint32_t& right);
-
- private:
-  GPUd() static int32_t PerformExtrapolationTrackingRun(GPUTPCTracker& tracker, GPUsharedref() GPUSharedMemory& smem, const GPUTPCBaseTrackParam& sourceParam, int32_t sourceLocalTrackId, uint32_t sourceSector, int32_t rowIndex, float angle, int32_t direction);
-  GPUd() static void ConsumeExtrapolationCandidates(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, const GPUTPCTracker& sourceTracker, uint32_t sourceSector, GPUsharedref() GPUSharedMemory& smem, GPUTPCTracker& sectorTarget, GPUglobalref() const int32_t* candLocalTrackId, GPUglobalref() const int32_t* candRowIndex, GPUglobalref() const int8_t* candDirection, GPUglobalref() const int32_t* sortedIndex, uint32_t nCand, float angle);
 };
 
 class GPUTPCExtrapolationTrackingCopyNumbers : public GPUKernelTemplate
 {
  public:
-  typedef GPUconstantref() GPUTPCTracker processorType;
+  using processorType = GPUconstantref() GPUTPCTracker;
   GPUhdi() constexpr static gpudatatypes::RecoStep GetRecoStep() { return gpudatatypes::RecoStep::TPCSectorTracking; }
   GPUhdi() static processorType* Processor(GPUConstantMem& processors)
   {

@@ -60,19 +60,17 @@ struct GPUConstantMem {
   GPUTPCNNClusterizer tpcNNClusterer[GPUTPCGeometry::NSECTORS];
 #endif
   template <int32_t I>
-  GPUd() auto& getTRDTracker();
+  GPUdi() auto& getTRDTracker()
+  {
+    if constexpr (I == 0) {
+      return trdTrackerGPU;
+    } else if constexpr (I == 1) {
+      return trdTrackerO2;
+    } else {
+      static_assert(I == 0 || I == 1, "Invalid TRD tracker version");
+    }
+  }
 };
-
-template <>
-GPUdi() auto& GPUConstantMem::getTRDTracker<0>()
-{
-  return trdTrackerGPU;
-}
-template <>
-GPUdi() auto& GPUConstantMem::getTRDTracker<1>()
-{
-  return trdTrackerO2;
-}
 
 union GPUConstantMemCopyable {
 #if !defined(__OPENCL__) || defined(__OPENCL_HOST__)
@@ -91,15 +89,15 @@ union GPUConstantMemCopyable {
 #if defined(GPUCA_GPUCODE)
 static GPUglobalconstexpr() size_t gGPUConstantMemBufferSize = (sizeof(GPUConstantMem) + sizeof(uint4) - 1);
 #endif
-} // namespace o2::gpu
+
 #if defined(GPUCA_HAS_GLOBAL_SYMBOL_CONSTANT_MEM)
-GPUconstant() o2::gpu::GPUConstantMemCopyable gGPUConstantMemBuffer; // TODO: This should go into o2::gpu namespace, but then CUDA or HIP would not find the symbol
-#endif                                                               // GPUCA_HAS_GLOBAL_SYMBOL_CONSTANT_MEM
-namespace o2::gpu
-{
+extern "C" { // C linkage for the unmangled symbol name that the RTC looks up, the braces make it a definition, not a declaration
+GPUconstant() GPUConstantMemCopyable gGPUConstantMemBuffer;
+}
+#endif
 
 // Must be placed here, to avoid circular header dependency
-GPUdi() GPUconstantref() const GPUConstantMem* GPUProcessor::GetConstantMem() const
+GPUdi() GPUCA_RTC_CONSTEXPR GPUconstantref() const GPUConstantMem* GPUProcessor::GetConstantMem() const
 {
 #if defined(GPUCA_GPUCODE_DEVICE) && defined(GPUCA_HAS_GLOBAL_SYMBOL_CONSTANT_MEM)
   return &GPUCA_CONSMEM;
@@ -108,7 +106,7 @@ GPUdi() GPUconstantref() const GPUConstantMem* GPUProcessor::GetConstantMem() co
 #endif
 }
 
-GPUdi() GPUconstantref() const GPUParam& GPUProcessor::Param() const
+GPUdi() GPUCA_RTC_CONSTEXPR GPUconstantref() const GPUParam& GPUProcessor::Param() const
 {
   return GetConstantMem()->param;
 }

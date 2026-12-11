@@ -19,6 +19,7 @@
 #include <pthread.h>
 #include "GPUChain.h"
 #include <vector>
+#include <string>
 
 namespace o2::gpu
 {
@@ -53,9 +54,6 @@ class GPUReconstructionDeviceBase : public GPUReconstructionCPU
   size_t GPUMemCpyAlways(bool onGpu, void* dst, const void* src, size_t size, int32_t stream, int32_t toGPU, deviceEvent* ev = nullptr, deviceEvent* evList = nullptr, int32_t nEvents = 1) override;
   size_t WriteToConstantMemory(size_t offset, const void* src, size_t size, int32_t stream = -1, deviceEvent* ev = nullptr) override = 0;
 
-  int32_t GetGlobalLock(void*& pLock);
-  void ReleaseGlobalLock(void* sem);
-
   int32_t mDeviceId = -1; // Device ID used by backend
 
   struct DebugEvents {
@@ -80,6 +78,16 @@ inline size_t GPUReconstructionDeviceBase::GPUMemCpyAlways(bool onGpu, void* dst
     return GPUReconstructionCPU::GPUMemCpyAlways(false, dst, src, size, stream, toGPU, ev, evList, nEvents);
   }
 }
+
+namespace internal::rtchelpers
+{
+static inline void getRTCMacroDefinitions(std::vector<std::string>& definitions) // Device macros used by the RTC code of qConfigPrintRtc, as "name expansion"; static, so each translation unit gets its own expansion: call only in backend sources compiled with the device macros
+{
+#define GPUCA_RTC_M_STR_DEFINITION(a) #a " " GPUCA_M_STR(a)
+  definitions = {GPUCA_RTC_M_STR_DEFINITION(GPUdi()), GPUCA_RTC_M_STR_DEFINITION(GPUconstexpr())};
+#undef GPUCA_RTC_M_STR_DEFINITION
+}
+} // namespace internal::rtchelpers
 } // namespace o2::gpu
 
 #endif

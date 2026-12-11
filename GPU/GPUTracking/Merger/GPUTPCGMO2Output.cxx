@@ -76,7 +76,7 @@ GPUdii() void GPUTPCGMO2Output::Thread<GPUTPCGMO2Output::prepare>(int32_t nBlock
     if (nCl == 0) {
       continue;
     }
-    if (nCl + 2 < merger.Param().tpcMinHitsB5(tracks[i].GetParam().GetQPt() * merger.Param().qptB5Scaler)) { // Give 2 hits tolerance in the primary leg, compared to the full fit of the looper
+    if (nCl + 2 < merger.MinHitsForQPt(tracks[i].GetParam().GetQPt(), tracks[i].GetParam().GetErr2QPt())) { // Give 2 hits tolerance in the primary leg, compared to the full fit of the looper
       continue;
     }
     if (merger.Param().rec.tpc.minNClustersFinalTrack != -1 && nCl < (uint32_t)merger.Param().rec.tpc.minNClustersFinalTrack) {
@@ -124,12 +124,13 @@ GPUdii() void GPUTPCGMO2Output::Thread<GPUTPCGMO2Output::output>(int32_t nBlocks
     TrackTPC oTrack;
     const int32_t i = trackSort[iTmp].x;
     const auto& track = tracks[i];
-    auto snpIn = track.GetParam().GetSinPhi();
-    if (snpIn > SNPThresh) {
-      snpIn = SNPThresh;
-    } else if (snpIn < -SNPThresh) {
-      snpIn = -SNPThresh;
-    }
+    GPUCA_DEBUG_STREAMER_CHECK(if (o2::utils::DebugStreamer::checkStream(o2::utils::StreamFlags::streamdEdx)) {
+      o2::utils::DebugStreamer::instance()->getStreamer("debug_dedx", "UPDATE") << o2::utils::DebugStreamer::instance()->getUniqueTreeName("tree_indices").data()
+                                                                                << "trackID=" << iTmp
+                                                                                << "iTrk=" << i
+                                                                                << "\n";
+    })
+    const auto snpIn = CAMath::Clamp<float>(track.GetParam().GetSinPhi(), -SNPThresh, SNPThresh);
     oTrack.set(track.GetParam().GetX(), track.GetAlpha(),
                {track.GetParam().GetY(), track.GetParam().GetZ(), snpIn, track.GetParam().GetDzDs(), track.GetParam().GetQPt()},
                {track.GetParam().GetCov(0),
@@ -151,12 +152,7 @@ GPUdii() void GPUTPCGMO2Output::Thread<GPUTPCGMO2Output::output>(int32_t nBlocks
       }
     }
 
-    auto snpOut = outerPar.P[2];
-    if (snpOut > SNPThresh) {
-      snpOut = SNPThresh;
-    } else if (snpOut < -SNPThresh) {
-      snpOut = -SNPThresh;
-    }
+    const auto snpOut = CAMath::Clamp<float>(outerPar.P[2], -SNPThresh, SNPThresh);
     oTrack.setOuterParam(o2::track::TrackParCov(
       outerPar.X, outerPar.alpha,
       {outerPar.P[0], outerPar.P[1], snpOut, outerPar.P[3], outerPar.P[4]},
@@ -209,16 +205,18 @@ GPUdii() void GPUTPCGMO2Output::Thread<GPUTPCGMO2Output::output>(int32_t nBlocks
 
     if (track.PrevSegment() >= 0) {
       const GPUTPCGMMergedTrack* chkTrk = track.GetFirstSegment(tracks, merger.Param().rec.enableCyclicGraphWorkarounds);
-      const auto& firstPrevCluster = trackClusters[chkTrk->FirstClusterRef()];
-      t1 = clusters->clustersLinear[firstPrevCluster.num].getTime();
-      sector1 = firstPrevCluster.sector;
+      if (chkTrk->OK()) { // First segment can have lost all its clusters in the rebuild, then its cluster reference is invalid
+        const auto& firstPrevCluster = trackClusters[chkTrk->FirstClusterRef()];
+        t1 = clusters->clustersLinear[firstPrevCluster.num].getTime();
+        sector1 = firstPrevCluster.sector;
+      }
     }
 
     bool cce = track.CCE() && ((sector1 < MAXSECTOR / 2) ^ (sector2 < MAXSECTOR / 2));
     float time0 = 0.f, tFwd = 0.f, tBwd = 0.f;
     if (merger.Param().par.continuousTracking) {
       time0 = track.GetParam().GetTOffset();
-      if (cce) {
+      if (cce || (track.CCE() && track.Looper())) {
         bool lastSide = trackClusters[track.FirstClusterRef()].sector < MAXSECTOR / 2;
         float delta = 0.f;
         for (uint32_t iCl = 1; iCl < track.NClusters(); iCl++) {

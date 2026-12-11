@@ -14,6 +14,7 @@
 
 #include "CommonUtils/ConfigurableParam.h"
 #include "CommonUtils/ConfigurableParamHelper.h"
+#include "SimulationDataFormat/MonopoleParticles.h"
 
 namespace o2
 {
@@ -41,12 +42,6 @@ enum class EG4Nav {
   kVecGeom = 2 /* navigate with VecGeom, on the G4 geometry built from TGeo */
 };
 
-// the Geant4 navigator used with navmode kVecGeom
-enum class EVecGeomNav {
-  kRelocating = 0, /* relocates at the boundary locate, blocking the volume just left (default) */
-  kPropagated = 1  /* adopts the state VecGeom propagated during the step; less work per crossing */
-};
-
 // parameters to influence the G4 engine
 struct G4Params : public o2::conf::ConfigurableParamHelper<G4Params> {
   EG4Physics physicsmode = EG4Physics::kFTFP_BERT_EMV_optical; // default physics mode with which to configure G4
@@ -57,14 +52,16 @@ struct G4Params : public o2::conf::ConfigurableParamHelper<G4Params> {
   EG4Nav navmode = EG4Nav::kTGeo; // geometry navigation mode (default TGeo)
 
   // Settings for navmode == kVecGeom; ignored otherwise.
-  // which of the two VecGeom navigators
-  EVecGeomNav vecgeomNavigator = EVecGeomNav::kRelocating;
   double vecgeomPushDepth = 1.e-9;      // cm; how far past a face, measured across it, a boundary
-                                        // point is pushed before it is located
+                                        // point is pushed before it is located (previous locate only)
+  bool vecgeomLeanLocate = true;        // locate a crossing 10 nm along the step, as VecGeom
+                                        // relocates; false is the previous locate across the face with the
+                                        // flush-volume loop, kept as a fallback
   bool vecgeomZeroSafety = false;       // answer zero to every safety query; conservative, but it
                                         // shortens steps and so changes the random history
   bool vecgeomFlattenAssemblies = true; // dissolve TGeo assemblies into their content when converting
-                                        // to VecGeom; the Geant4 touchable keeps the assembly levels
+                                        // to VecGeom; the Geant4 touchable keeps the assembly levels;
+                                        // must be true for kVecGeom
   int vecgeomBooleanThreshold = 8;      // Boolean solids with at least this many components become
                                         // VecGeom MultiUnions; 0 keeps them as converted
   int vecgeomCheckRays = 0;             // if > 0, step this many rays out of the interaction point with
@@ -79,6 +76,22 @@ struct G4Params : public o2::conf::ConfigurableParamHelper<G4Params> {
 
   bool g4scoring = false;
   bool g4fluenceweight = false;
+
+  // Enable magnetic-monopole ionisation as defined in Detectors/gconfig/O2MonopolePhysics.
+  // The G4mplIonisation process (Ahlen stopping power) is attached to
+  // the O2 monopole particles (PDG +-4110000 / +-4120000) on top of the chosen
+  // reference physics list. Off by default
+  bool monopole = false;
+  // Monopole magnetic charge in units of the Dirac charge g_D = eplus/(2*alpha)
+  // (~68.5 eplus). 1.0 corresponds to a single classic Dirac monopole.
+  // The monopole is transported with the full dual Lorentz force
+  // F = g*(B - v x E/c^2). The electric part acts inside the TPC field cage,
+  // the only volume with an electric field, and its magnitude is the TPC's own
+  // TPCGEMParam.ElectricField[0]
+  float monopoleMagneticCharge = 1.f;
+  // Monopole mass in GeV, preliminarly applied to all the monopoles species
+  // To-do: allow different monopoles masses in the same run
+  float monopoleMass = static_cast<float>(o2::sim::MonopoleMassDefaultGeV);
 
   // Fast simulation. Empty fastSimModels (the default) disables the feature
   // entirely; see Detectors/gconfig/include/SimSetup/G4FastSimulation.h.

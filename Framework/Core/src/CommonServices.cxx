@@ -903,12 +903,12 @@ O2_DECLARE_DYNAMIC_LOG(monitoring_service);
 /// This will flush metrics only once every second.
 auto flushMetrics(ServiceRegistryRef registry, DataProcessingStats& stats) -> void
 {
-  // Flushing metrics should only happen on main thread to avoid
-  // having to have a mutex for the communication with the driver.
+  // Flushing metrics needs the global context: the communication with the driver
+  // has no mutex around it.
   O2_SIGNPOST_ID_GENERATE(sid, monitoring_service);
   O2_SIGNPOST_START(monitoring_service, sid, "flush", "flushing metrics");
-  if (registry.isMainThread() == false) {
-    LOGP(fatal, "Flushing metrics should only happen on the main thread.");
+  if (registry.isGlobalContext() == false) {
+    LOGP(fatal, "Flushing metrics needs a global context: it talks to the driver without a mutex.");
   }
   auto& monitoring = registry.get<Monitoring>();
   auto& relayer = registry.get<DataRelayer>();
@@ -1127,6 +1127,13 @@ o2::framework::ServiceSpec CommonServices::dataProcessingStats()
                    .minPublishInterval = 0,
                    .maxRefreshLatency = 10000,
                    .sendInitialValue = true},
+        MetricSpec{.name = "aod-file-open-skipped-files",
+                   .metricId = static_cast<short>(ProcessingStatsId::AOD_FILE_OPEN_SKIPPED_FILES),
+                   .kind = Kind::UInt64,
+                   .scope = Scope::DPL,
+                   .minPublishInterval = 0,
+                   .maxRefreshLatency = 10000,
+                   .sendInitialValue = true},
         MetricSpec{.name = "arrow-bytes-destroyed",
                    .enabled = arrowAndResourceLimitingMetrics,
                    .metricId = static_cast<short>(ProcessingStatsId::ARROW_BYTES_DESTROYED),
@@ -1299,16 +1306,13 @@ o2::framework::ServiceSpec CommonServices::dataProcessingStats()
       stats->updateStats({(short)ProcessingStatsId::PERFORMED_COMPUTATIONS, DataProcessingStats::Op::Add, 1}); },
     .preDangling = [](DanglingContext& context, void* service) {
        auto* stats = (DataProcessingStats*)service;
-       sendRelayerMetrics(context.services(), *stats);
-       flushMetrics(context.services(), *stats); },
+       sendRelayerMetrics(context.services(), *stats); },
     .postDangling = [](DanglingContext& context, void* service) {
        auto* stats = (DataProcessingStats*)service;
-       sendRelayerMetrics(context.services(), *stats);
-       flushMetrics(context.services(), *stats); },
+       sendRelayerMetrics(context.services(), *stats); },
     .preEOS = [](EndOfStreamContext& context, void* service) {
       auto* stats = (DataProcessingStats*)service;
-      sendRelayerMetrics(context.services(), *stats);
-      flushMetrics(context.services(), *stats); },
+      sendRelayerMetrics(context.services(), *stats); },
     .preLoop = [](ServiceRegistryRef ref, void* service) {
       auto* stats = (DataProcessingStats*)service;
       flushMetrics(ref, *stats); },

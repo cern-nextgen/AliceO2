@@ -38,6 +38,8 @@
 #include "TPCBase/ParameterElectronics.h"
 #include "TPCBase/ParameterDetector.h"
 #include "TPCBase/ParameterGas.h"
+#include <string>
+#include <vector>
 
 #endif
 
@@ -61,7 +63,7 @@ void run_trd_tracker(std::string path = "./",
   const o2::trd::GeometryFlat geoFlat(*geo);
   o2::gpu::GPUTRDRecoParam trdRecoParam;
   //-------- init GPU reconstruction --------//
-  // different settings are defined in GPUSettingsList.h
+  // different settings are defined in GPUSettingsList.template
   GPUSettingsGRP cfgGRP;                     // defaults should be ok
   GPUSettingsRec cfgRec;                     // settings concerning reconstruction
   cfgRec.trd.minTrackPt = .5f;
@@ -96,9 +98,7 @@ void run_trd_tracker(std::string path = "./",
   auto& detParam = o2::tpc::ParameterDetector::Instance();
   auto tpcTBinMUS = elParam.ZbinWidth;
   auto tpcVdrift = gasParam.DriftV;
-  auto tpcTOffset = detpar.DriftTimeOffset;
   tracker->SetTPCVdrift(tpcVdrift);
-  tracker->SetTPCTDriftOffset(tpcTOffset);
 
   // configure the tracker
   //tracker->EnableDebugOutput();

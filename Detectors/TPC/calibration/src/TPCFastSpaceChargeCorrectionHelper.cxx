@@ -21,12 +21,14 @@
 #include "TPCBase/ParameterGas.h"
 #include "TPCBase/Sector.h"
 #include "SpacePoints/TrackResiduals.h"
+#include "SpacePoints/SpacePointsCalibConfParam.h"
 #include "DataFormatsTPC/Defs.h"
 #include "TPCFastTransform.h"
 #include "ChebyshevFit1D.h"
 #include "Spline2DHelper.h"
 #include "Riostream.h"
 #include <fairlogger/Logger.h>
+#include <cmath>
 #include <thread>
 #include "TStopwatch.h"
 #include "TTreeReader.h"
@@ -324,6 +326,115 @@ std::unique_ptr<TPCFastSpaceChargeCorrection> TPCFastSpaceChargeCorrectionHelper
   return std::move(correctionPtr);
 } // createFromLocalCorrection
 
+std::unique_ptr<TPCFastSpaceChargeCorrection> TPCFastSpaceChargeCorrectionHelper::createFromLocalCorrection(
+  std::function<void(int sector, int irow, double y, double z, double& dx, double& dy, double& dz)> correctionLocal,
+  const std::vector<double>& knotsY, const std::vector<double>& knotsZ)
+{
+  /// creates TPCFastSpaceChargeCorrection object from a continuous space charge correction in local coordinates,
+  /// with irregular spline knots
+
+  LOG(info) << "fast space charge correction helper: create correction with irregular knots using " << mNthreads << " threads";
+
+  if (!mIsInitialized) {
+    initGeometry();
+  }
+
+  // spline knots must be positioned on the grid with an integer internal coordinate:
+  // the knot positioning accuracy is set to 0.1 * the smallest knot distance
+  std::vector<int> knotsInt[2];
+  for (int dim = 0; dim < 2; dim++) {
+    const std::vector<double>& knots = (dim == 0) ? knotsY : knotsZ;
+    if (knots.size() < 2) {
+      LOG(error) << "fast space charge correction helper: at least 2 knots needed in " << (dim == 0 ? "y" : "z");
+      return nullptr;
+    }
+    double minDistance = knots[1] - knots[0];
+    for (size_t i = 2; i < knots.size(); i++) {
+      minDistance = std::min(minDistance, knots[i] - knots[i - 1]);
+    }
+    if (!(minDistance > 0.)) {
+      LOG(error) << "fast space charge correction helper: the knots in " << (dim == 0 ? "y" : "z") << " must be strictly increasing";
+      return nullptr;
+    }
+    const double pitch = 0.1 * minDistance;
+    for (const double knot : knots) {
+      knotsInt[dim].push_back(int((knot - knots[0]) / pitch + 0.5));
+    }
+  }
+
+  std::unique_ptr<TPCFastSpaceChargeCorrection> correctionPtr(new TPCFastSpaceChargeCorrection);
+  TPCFastSpaceChargeCorrection& correction = *correctionPtr;
+
+  { // create the correction object: one spline scenario for all rows
+    correction.startConstruction(mGeo, 1);
+    for (int row = 0; row < mGeo.getNumberOfRows(); row++) {
+      correction.setRowScenarioID(row, 0);
+    }
+    TPCFastSpaceChargeCorrection::SplineType spline;
+    spline.recreate(knotsInt[0].size(), knotsInt[0].data(), knotsInt[1].size(), knotsInt[1].data());
+    correction.setSplineScenario(0, spline);
+    correction.finishConstruction();
+  }
+
+  // sampling points, relative to the grid (0: the first knot, 1: the last one): 6 per knot interval
+  std::vector<double> samplingPoints[2];
+  for (int dim = 0; dim < 2; dim++) {
+    const std::vector<int>& knots = knotsInt[dim];
+    const double uMax = knots.back();
+    for (size_t i = 0; i + 1 < knots.size(); i++) {
+      for (int j = 0; j < 6; j++) {
+        samplingPoints[dim].push_back((knots[i] + (knots[i + 1] - knots[i]) * j / 6.) / uMax);
+      }
+    }
+    samplingPoints[dim].push_back(1.);
+  }
+
+  LOG(info) << "fast space charge correction helper: fill data points from an input SP correction function";
+
+  const int nSectors = mGeo.getNumberOfSectors();
+  const int nRows = mGeo.getNumberOfRows();
+  mCorrectionMap.init(nSectors, nRows);
+
+  for (int iSector = 0; iSector < nSectors; iSector++) {
+
+    auto myThread = [&](int iThread) {
+      for (int iRow = iThread; iRow < nRows; iRow += mNthreads) {
+        const auto& rowInfo = mGeo.getRowInfo(iRow);
+        for (const double pointY : samplingPoints[0]) {
+          const double y = rowInfo.getYmin() + pointY * rowInfo.getYwidth();
+          for (const double pointZ : samplingPoints[1]) {
+            // z of the grid: 0 at the central electrode, mirrored on the C side
+            const double z = (iSector < mGeo.getNumberOfSectorsA() ? 1. : -1.) * pointZ * mGeo.getTPCzLength();
+            double dx;
+            double dy;
+            double dz;
+            correctionLocal(iSector, iRow, y, z, dx, dy, dz);
+            mCorrectionMap.addCorrectionPoint(iSector, iRow, y, z, dx, dy, dz, 1.);
+          }
+        }
+      } // row
+    }; // thread
+
+    std::vector<std::thread> threads(mNthreads);
+
+    // run n threads
+    for (int i = 0; i < mNthreads; i++) {
+      threads[i] = std::thread(myThread, i);
+    }
+
+    // wait for the threads to finish
+    for (auto& th : threads) {
+      th.join();
+    }
+
+  } // sector
+
+  fillSpaceChargeCorrectionFromMap(correction, false);
+  initInverse(correction, false);
+
+  return correctionPtr;
+} // createFromLocalCorrection with irregular knots
+
 void TPCFastSpaceChargeCorrectionHelper::testGeometry(const TPCFastTransformGeo& geo) const
 {
   const Mapper& mapper = Mapper::instance();
@@ -404,21 +515,83 @@ std::unique_ptr<o2::gpu::TPCFastSpaceChargeCorrection> TPCFastSpaceChargeCorrect
   knotsDouble[0].reserve(nY2Xbins);
   knotsDouble[1].reserve(nZ2Xbins);
 
-  // to get enouth measurements, make a spline knot at every second bin. Boundary bins are always included.
+  // the spline knots, in the coordinate of the knot calculation below (y/x of row 0, z/x): the bin centres and widths of the voxels
+  std::vector<double> binCentres[2];
+  std::vector<double> binWidths[2];
+  for (int i = 0; i < nY2Xbins; i++) {
+    binCentres[0].push_back(trackResiduals.getY2X(0, i));
+    binWidths[0].push_back(1. / trackResiduals.getDY2XI(0, i));
+  }
+  for (int i = 0; i < nZ2Xbins; i++) {
+    binCentres[1].push_back(trackResiduals.getZ2X(i));
+    binWidths[1].push_back(trackResiduals.getDZ2X(i));
+  }
+  // explicit knots (setY2XKnots / setZ2XKnots) are given in the coordinate of the voxel binning: y/x scaled to -1..1, z/x scaled to 0..1
+  const double knotScale[2] = {trackResiduals.getMaxY2X(0), o2::tpc::SpacePointsCalibConfParam::Instance().maxZ2X};
+  const std::vector<double>* explicitKnots[2] = {&mY2XKnots, &mZ2XKnots};
 
-  for (int i = 0, j = nY2Xbins - 1; i <= j; i += 2, j -= 2) {
-    knotsDouble[0].push_back(trackResiduals.getY2X(0, i));
-    if (j >= i + 1) {
-      knotsDouble[0].push_back(trackResiduals.getY2X(0, j));
+  for (int dim = 0; dim < 2; dim++) {
+    const auto& centres = binCentres[dim];
+    auto& knots = knotsDouble[dim];
+    if (explicitKnots[dim]->empty()) {
+      // default: to get enough measurements, a spline knot at every second bin, counted from both ends. Boundary bins are always included.
+      for (int i = 0, j = int(centres.size()) - 1; i <= j; i += 2, j -= 2) {
+        knots.push_back(centres[i]);
+        if (j >= i + 1) {
+          knots.push_back(centres[j]);
+        }
+      }
+      continue;
+    }
+    // explicit knots: the spline of a row spans its first to its last bin centre, so those are knots and the others must lie between them.
+    // A knot closer than half the narrowest voxel bin to its neighbouring knot is dropped: the knots are put on an integer grid with 1/10 of
+    // the smallest knot distance as step, and the spline stores a table with one entry per grid step, so nearly coinciding knots would make
+    // the correction object arbitrarily large
+    const double first = centres.front();
+    const double last = centres.back();
+    const double eps = 1.e-6 * std::abs(last - first);
+    const double minKnotDistance = 0.5 * *std::min_element(binWidths[dim].begin(), binWidths[dim].end());
+    std::vector<double> innerKnots;
+    int nOutside = 0;
+    for (const double k : *explicitKnots[dim]) {
+      const double u = k * knotScale[dim];
+      if (u < first - eps || u > last + eps) {
+        ++nOutside;
+      } else {
+        innerKnots.push_back(u);
+      }
+    }
+    std::sort(innerKnots.begin(), innerKnots.end());
+    int nTooClose = 0;
+    knots.push_back(first);
+    for (const double u : innerKnots) {
+      if (std::abs(u - knots.back()) <= eps || std::abs(u - last) <= eps) {
+        continue; // a repeated knot, or the first / the last bin centre given explicitly
+      }
+      if (u - knots.back() < minKnotDistance || last - u < minKnotDistance) {
+        ++nTooClose;
+        continue;
+      }
+      knots.push_back(u);
+    }
+    knots.push_back(last);
+    if (nOutside > 0) {
+      LOG(warning) << "fast space charge correction helper: " << nOutside << (dim == 0 ? " y/x" : " z/x") << " knots outside the first and the last bin centre dropped";
+    }
+    if (nTooClose > 0) {
+      LOG(warning) << "fast space charge correction helper: " << nTooClose << (dim == 0 ? " y/x" : " z/x") << " knots closer than half the narrowest voxel bin ("
+                   << minKnotDistance / knotScale[dim] << ") to the neighbouring knot dropped";
+    }
+    // a knot interval without a voxel centre (endpoints included) leaves the spline there without data
+    for (size_t i = 1; i < knots.size(); i++) {
+      const bool covered = std::any_of(centres.begin(), centres.end(), [&](double c) { return c >= knots[i - 1] - eps && c <= knots[i] + eps; });
+      if (!covered) {
+        LOG(warning) << "fast space charge correction helper: no " << (dim == 0 ? "y/x" : "z/x") << " voxel centre between the knots " << knots[i - 1] / knotScale[dim] << " and " << knots[i] / knotScale[dim];
+      }
     }
   }
-
-  for (int i = 0, j = nZ2Xbins - 1; i <= j; i += 2, j -= 2) {
-    knotsDouble[1].push_back(trackResiduals.getZ2X(i));
-    if (j >= i + 1) {
-      knotsDouble[1].push_back(trackResiduals.getZ2X(j));
-    }
-  }
+  LOG(info) << "fast space charge correction helper: " << knotsDouble[0].size() << " y/x knots for " << nY2Xbins << " bins (" << (mY2XKnots.empty() ? "default" : "explicit") << "), "
+            << knotsDouble[1].size() << " z/x knots for " << nZ2Xbins << " bins (" << (mZ2XKnots.empty() ? "default" : "explicit") << ")";
 
   std::vector<int> knotsInt[2];
 
@@ -885,7 +1058,24 @@ void TPCFastSpaceChargeCorrectionHelper::initInverse(o2::gpu::TPCFastSpaceCharge
 
 void TPCFastSpaceChargeCorrectionHelper::initInverse(std::vector<o2::gpu::TPCFastSpaceChargeCorrection*>& corrections, const std::vector<float>& scaling, bool prn)
 {
-  /// initialise inverse transformation
+  /// Initialise the inverse correction splines from the direct ones.
+  ///
+  /// Convention: the direct correction d maps a measured cluster position m (y, z in a pad row) to the real one, r = m + d(m). The inverse
+  /// splines are a function of the REAL position and hold the same correction d, evaluated at the measured position that belongs to r:
+  ///   d_inv(r) = d(m(r)),  with m(r) the solution of m + d(m) = r.
+  /// The tracker uses them to go back from a real (track) position to the measured one: m = r - d_inv(r).
+  ///
+  /// Method, per sector and pad row:
+  ///   1. fit points on a regular grid of REAL positions r, 10 per knot interval in u and v, so every knot cell gets points;
+  ///   2. at each r, solve m + d(m) = r for m and take d(m) as the fit value (exact inverse up to the solver tolerance);
+  ///   3. points whose solve does not converge (e.g. close to a fold of the direct map) take the value and weight of a nearby converged
+  ///      point of the row (if no point of the row converges: the direct correction at r, with a warning);
+  ///   4. least-squares spline fit of the points (Spline2DHelper::approximateDataPoints).
+  /// Where the direct map folds (two measured positions map onto the same r) there is no unique inverse. This is not detected: the solve
+  /// usually still converges there, to one of the solutions, and such points are not counted as not converged.
+  /// The former scheme took the measured grid points moved by the correction as fit points. Wherever the correction pushes clusters away
+  /// from a region (e.g. narrow knot cells at the sector edges), knot cells there got no point at all and were held only by the spline
+  /// helper's tiny smoothness term, which gave arbitrary inverse values (up to 1e7 cm).
   TStopwatch watch;
   LOG(info) << "fast space charge correction helper: init inverse";
 
@@ -902,10 +1092,40 @@ void TPCFastSpaceChargeCorrectionHelper::initInverse(std::vector<o2::gpu::TPCFas
   tpcR2max = tpcR2max / cos(2 * M_PI / mGeo.getNumberOfSectorsA() / 2) + 1.;
   tpcR2max = tpcR2max * tpcR2max;
 
+  // the real-position grid of the inverse splines is the measured one
   for (int row = 0; row < mGeo.getNumberOfRows(); row++) {
     auto& rowInfo = correction.getRowInfo(row);
     rowInfo.gridReal = rowInfo.gridMeasured;
   }
+
+  // Fit weight of points whose measured position lies beyond the drift-direction ends of the grid (of any of the corrections). There the
+  // direct correction is the edge value (beyond the grid's z end times the spline scale s(z)), so the exact inverse has a kink where the
+  // region reached from inside the grid ends; with full weight these points pull the spline in the last knot row. A low (but non-zero)
+  // weight keeps their knot cells constrained. Points beyond the pad-direction edges keep the full weight: tracks at the sector boundary
+  // are evaluated there, and a lower weight makes the edge knot columns worse.
+  constexpr double kWeightBeyondDriftEnd = 1.e-2;
+  constexpr float kDriftEndTolerance = 1.e-5f; // fraction of the grid length in z: float rounding of a position at the grid end
+  constexpr double kTolerance = 1.e-4;         // cm, solver tolerance on |m + d(m) - r|
+  constexpr int kMaxIterations = 30;           // per solver stage
+
+  std::vector<long> nNewton(mNthreads, 0);     // fit points that needed the Newton solve, per thread
+  std::vector<long> nFailed(mNthreads, 0);     // fit points whose solve did not converge, per thread
+  std::vector<long> nRowsFailed(mNthreads, 0); // sector rows without any converged fit point, per thread
+
+  // positions along one spline axis: 10 per knot interval (knot included, next knot excluded) and the last knot
+  auto samplePositions = [](const auto& grid) {
+    std::vector<double> positions;
+    for (int i = 0; i < grid.getNumberOfKnots(); i++) {
+      if (i == grid.getNumberOfKnots() - 1) {
+        positions.push_back(grid.getKnot(i).u);
+        break;
+      }
+      for (int k = 0; k < 10; ++k) { // integer loop: a floating-point step would add an 11th point at the next knot
+        positions.push_back(grid.getKnot(i).u + 0.1 * k * (grid.getKnot(i + 1).u - grid.getKnot(i).u));
+      }
+    }
+    return positions;
+  };
 
   for (int sector = 0; sector < mGeo.getNumberOfSectors(); sector++) {
     // LOG(info) << "inverse transform for sector " << sector ;
@@ -920,64 +1140,220 @@ void TPCFastSpaceChargeCorrectionHelper::initInverse(std::vector<o2::gpu::TPCFas
         TPCFastSpaceChargeCorrection::SplineType spline = correction.getSplineForRow(row);
         helper.setSpline(spline, 10, 10);
 
-        std::vector<double> gridU;
-        {
-          const auto& grid = spline.getGridX1();
-          for (int i = 0; i < grid.getNumberOfKnots(); i++) {
-            if (i == grid.getNumberOfKnots() - 1) {
-              gridU.push_back(grid.getKnot(i).u);
-              break;
+        // the summed (scaled) direct correction d at a measured position y, z of this sector and row
+        auto directCorrection = [&](double y, double z, double& dx, double& dy, double& dz) {
+          dx = 0.;
+          dy = 0.;
+          dz = 0.;
+          for (int i = 0; i < corrections.size(); ++i) {
+            if (scaling[i] == 0.f) {
+              continue; // not part of the sum; also keeps a non-finite value of an unused map out of it (0 * NaN = NaN)
             }
-            for (double s = 1.; s > 0.; s -= 0.1) {
-              gridU.push_back(s * grid.getKnot(i).u + (1. - s) * grid.getKnot(i + 1).u);
-            }
+            float dxTmp = 0.f;
+            float dyTmp = 0.f;
+            float dzTmp = 0.f;
+            corrections[i]->getCorrectionLocal(sector, row, y, z, dxTmp, dyTmp, dzTmp);
+            dx += dxTmp * scaling[i];
+            dy += dyTmp * scaling[i];
+            dz += dzTmp * scaling[i];
           }
-        }
-        std::vector<double> gridV;
-        {
-          const auto& grid = spline.getGridX2();
-          for (int i = 0; i < grid.getNumberOfKnots(); i++) {
-            if (i == grid.getNumberOfKnots() - 1) {
-              gridV.push_back(grid.getKnot(i).u);
-              break;
-            }
-            for (double s = 1.; s > 0.; s -= 0.1) {
-              gridV.push_back(s * grid.getKnot(i).u + (1. - s) * grid.getKnot(i + 1).u);
-            }
-          }
-        }
+        };
 
-        std::vector<double> dataPointGridU, dataPointGridV, dataPointF, dataPointWeight;
+        // Solve m + d(m) = r for the measured position m = (y, z) of the real position r = (yReal, zReal); on return dx, dy, dz = d(m).
+        // Outside the measured grid d is the edge value (beyond the grid's z end times the spline scale s(z)), so a solution exists there too.
+        // Returns false if neither stage converges, e.g. close to a fold of the direct map (two measured positions map onto the same r,
+        // no unique inverse). It is no test for a fold: inside one the iteration usually converges, to one of the solutions.
+        auto solveMeasured = [&](double yReal, double zReal, double& y, double& z, double& dx, double& dy, double& dz) {
+          // residual of a candidate m: m + d(m) - r, and d(m)
+          auto residual = [&](double yM, double zM, double& ry, double& rz, double& cx, double& cy, double& cz) {
+            directCorrection(yM, zM, cx, cy, cz);
+            ry = yM + cy - yReal;
+            rz = zM + cz - zReal;
+          };
+          double ry = 0.;
+          double rz = 0.;
+          // stage 1, fixed-point iteration m <- r - d(m): cheap, converges wherever d changes by less than the distance (|dd/dm| < 1)
+          y = yReal;
+          z = zReal;
+          double bestY = y;
+          double bestZ = z;
+          double bestNorm = 1.e30;
+          for (int it = 0; it < kMaxIterations; ++it) {
+            residual(y, z, ry, rz, dx, dy, dz);
+            const double norm = std::hypot(ry, rz);
+            if (norm < kTolerance) {
+              return true;
+            }
+            if (norm < bestNorm) {
+              bestNorm = norm;
+              bestY = y;
+              bestZ = z;
+            }
+            y = yReal - dy;
+            z = zReal - dz;
+          }
+          // stage 2, Newton with a numerical Jacobian and step halving: for strong gradients of d (e.g. at the sector edges), where the
+          // fixed-point iteration may diverge; it starts from the stage-1 point with the smallest residual
+          nNewton[iThread]++;
+          y = bestY;
+          z = bestZ;
+          for (int it = 0; it < kMaxIterations; ++it) {
+            constexpr double kStep = 1.e-2; // cm, finite-difference step of the Jacobian
+            double r1y = 0.;
+            double r1z = 0.;
+            double r2y = 0.;
+            double r2z = 0.;
+            double tx = 0.;
+            double ty = 0.;
+            double tz = 0.;
+            residual(y, z, ry, rz, dx, dy, dz);
+            const double norm0 = std::hypot(ry, rz);
+            if (norm0 < kTolerance) {
+              return true;
+            }
+            residual(y + kStep, z, r1y, r1z, tx, ty, tz);
+            residual(y, z + kStep, r2y, r2z, tx, ty, tz);
+            const double jyy = (r1y - ry) / kStep;
+            const double jyz = (r2y - ry) / kStep;
+            const double jzy = (r1z - rz) / kStep;
+            const double jzz = (r2z - rz) / kStep;
+            const double det = jyy * jzz - jyz * jzy;
+            if (std::abs(det) < 1.e-6) {
+              return false; // singular Jacobian: the map folds here
+            }
+            // Newton step -J^-1 (ry, rz), halved until the residual decreases; no decrease: give up (fold or close to it)
+            const double stepY = -(jzz * ry - jyz * rz) / det;
+            const double stepZ = -(-jzy * ry + jyy * rz) / det;
+            double lambda = 1.;
+            bool decreased = false;
+            for (int k = 0; k < 10 && !decreased; ++k) {
+              double qy = 0.;
+              double qz = 0.;
+              residual(y + lambda * stepY, z + lambda * stepZ, qy, qz, tx, ty, tz);
+              decreased = std::hypot(qy, qz) < norm0;
+              if (!decreased) {
+                lambda *= 0.5;
+              }
+            }
+            if (!decreased) {
+              return false;
+            }
+            y += lambda * stepY;
+            z += lambda * stepZ;
+          }
+          // the point reached with the last step
+          residual(y, z, ry, rz, dx, dy, dz);
+          return std::hypot(ry, rz) < kTolerance;
+        };
+
+        // 1. sample positions: a regular grid in (u, v) of the real-position grid
+        const std::vector<double> gridU = samplePositions(spline.getGridX1());
+        const std::vector<double> gridV = samplePositions(spline.getGridX2());
+
+        std::vector<double> dataPointGridU;
+        std::vector<double> dataPointGridV;
+        std::vector<double> dataPointF;
+        std::vector<double> dataPointWeight;
         dataPointGridU.reserve(gridU.size() * gridV.size());
         dataPointGridV.reserve(gridU.size() * gridV.size());
         dataPointF.reserve(3 * gridU.size() * gridV.size());
         dataPointWeight.reserve(gridU.size() * gridV.size());
+        std::vector<char> converged;
+        converged.reserve(gridU.size() * gridV.size());
 
+        // 2. one fit point per sample: position (u, v) of r, value d(m(r)) / s(r), as the inverse is evaluated as s(r) x spline (s(r) = 1
+        // on the real grid, which ends where the spline scale starts)
         for (int iu = 0; iu < gridU.size(); iu++) {
           for (int iv = 0; iv < gridV.size(); iv++) {
-            float y, z;
-            correction.convGridToLocal(sector, row, gridU[iu], gridV[iv], y, z);
-            double dx = 0, dy = 0, dz = 0;
+            float yReal = 0.f;
+            float zReal = 0.f;
+            correction.convGridToRealLocal(sector, row, gridU[iu], gridV[iv], yReal, zReal);
+            float pointU = 0.f;
+            float pointV = 0.f;
+            float scale = 0.f;
+            correction.convRealLocalToGrid(sector, row, yReal, zReal, pointU, pointV, scale);
 
-            // add corrections
-            for (int i = 0; i < corrections.size(); ++i) {
-              float dxTmp, dyTmp, dzTmp;
-              corrections[i]->getCorrectionLocal(sector, row, y, z, dxTmp, dyTmp, dzTmp);
-              dx += dxTmp * scaling[i];
-              dy += dyTmp * scaling[i];
-              dz += dzTmp * scaling[i];
+            double y = 0.;
+            double z = 0.;
+            double dx = 0.;
+            double dy = 0.;
+            double dz = 0.;
+            const bool ok = solveMeasured(yReal, zReal, y, z, dx, dy, dz);
+            if (!ok) {
+              nFailed[iThread]++;
+              directCorrection(yReal, zReal, dx, dy, dz); // placeholder (step 3), the direct correction at r
             }
-            float gridU, gridV, scale;
-            correction.convRealLocalToGrid(sector, row, y + dy, z + dz, gridU, gridV, scale);
-            dataPointGridU.push_back(gridU);
-            dataPointGridV.push_back(gridV);
-            dataPointF.push_back(scale * dx);
-            dataPointF.push_back(scale * dy);
-            dataPointF.push_back(scale * dz);
-            dataPointWeight.push_back(1.);
+            converged.push_back(ok);
+            dataPointGridU.push_back(pointU);
+            dataPointGridV.push_back(pointV);
+            const double invScale = scale > 1.e-6f ? 1. / scale : 0.;
+            dataPointF.push_back(dx * invScale);
+            dataPointF.push_back(dy * invScale);
+            dataPointF.push_back(dz * invScale);
+
+            // weight: low beyond the drift-direction ends of the measured grid of any of the corrections (see kWeightBeyondDriftEnd)
+            bool beyondDriftEnd = false;
+            for (int i = 0; ok && i < corrections.size(); ++i) {
+              if (scaling[i] == 0.f) {
+                continue;
+              }
+              float measuredU = 0.f;
+              float measuredV = 0.f;
+              float measuredScale = 0.f;
+              corrections[i]->getRowInfo(row).gridMeasured.convLocalToGridUntruncated(sector, y, z, measuredU, measuredV, measuredScale);
+              const float vMax = corrections[i]->getSplineForRow(row).getGridX2().getUmax();
+              // with a tolerance: a position at the grid end may come out beyond it by float rounding
+              beyondDriftEnd |= measuredV < -kDriftEndTolerance * vMax || measuredV > (1.f + kDriftEndTolerance) * vMax;
+            }
+            dataPointWeight.push_back(beyondDriftEnd ? kWeightBeyondDriftEnd : 1.);
           }
         }
 
+        // 3. a point whose search failed borrows value and weight from the nearest point of the row whose search worked, so that its part
+        // of the map still has data. The sample points form a regular lattice (index iu along the row, iv along z). The neighbours are
+        // tried in square rings around the failed point: first its 8 direct neighbours, then the border of the 5 x 5 square around it,
+        // then of the 7 x 7 square, and so on. In the first ring that contains a successful point, the one closest to the failed point
+        // (in grid coordinates) is taken. If no point of the row succeeded at all, the points keep the first guess of the search, the
+        // direct correction at the corrected position r, and a warning is printed at the end.
+        const int nU = gridU.size();
+        const int nV = gridV.size();
+        const bool anyConverged = std::find(converged.begin(), converged.end(), 1) != converged.end();
+        if (!anyConverged) {
+          nRowsFailed[iThread]++;
+        }
+        for (int i = 0; anyConverged && i < nU * nV; ++i) {
+          if (converged[i]) {
+            continue;
+          }
+          const int iu0 = i / nV;
+          const int iv0 = i % nV;
+          int nearest = -1;
+          double nearestDist2 = 1.e30;
+          for (int ring = 1; nearest < 0 && ring < std::max(nU, nV); ++ring) {
+            for (int iu = std::max(0, iu0 - ring); iu <= std::min(nU - 1, iu0 + ring); ++iu) {
+              // only the positions on the ring: all iv in its first and its last iu line, the two end points in the lines between
+              const int ivStep = (std::abs(iu - iu0) == ring) ? 1 : 2 * ring;
+              for (int iv = iv0 - ring; iv <= iv0 + ring; iv += ivStep) {
+                if (iv < 0 || iv >= nV || !converged[iu * nV + iv]) {
+                  continue;
+                }
+                const int j = iu * nV + iv;
+                const double du = dataPointGridU[j] - dataPointGridU[i];
+                const double dv = dataPointGridV[j] - dataPointGridV[i];
+                if (du * du + dv * dv < nearestDist2) {
+                  nearestDist2 = du * du + dv * dv;
+                  nearest = j;
+                }
+              }
+            }
+          }
+          for (int k = 0; k < 3; ++k) {
+            dataPointF[3 * i + k] = dataPointF[3 * nearest + k];
+          }
+          dataPointWeight[i] = dataPointWeight[nearest];
+        }
+
+        // 4. fit the inverse splines (x, and y-z) to the points and store their parameters
         int nDataPoints = dataPointGridU.size();
         splineParameters.resize(spline.getNumberOfParameters());
 
@@ -1010,7 +1386,18 @@ void TPCFastSpaceChargeCorrectionHelper::initInverse(std::vector<o2::gpu::TPCFas
 
   } // sector
   float duration = watch.RealTime();
-  LOGP(info, "Inverse tooks: {}s", duration);
+  long nNewtonTotal = 0;
+  long nFailedTotal = 0;
+  long nRowsFailedTotal = 0;
+  for (int i = 0; i < mNthreads; i++) {
+    nNewtonTotal += nNewton[i];
+    nFailedTotal += nFailed[i];
+    nRowsFailedTotal += nRowsFailed[i];
+  }
+  LOGP(info, "Inverse tooks: {}s; fit points that needed the Newton solve: {}, not converged (value of a nearby converged point): {}", duration, nNewtonTotal, nFailedTotal);
+  if (nRowsFailedTotal > 0) {
+    LOGP(warning, "Inverse: {} sector rows without any converged fit point, their inverse is the direct correction at the real position", nRowsFailedTotal);
+  }
 }
 
 void TPCFastSpaceChargeCorrectionHelper::addCorrections(
@@ -1059,7 +1446,8 @@ void TPCFastSpaceChargeCorrectionHelper::addCorrections(
         constexpr int nKnotPar3d = nKnotPar1d * 3;
 
         { // scale the main correction
-          double parscale[4] = {secMainScale, secMainScale, secMainScale, secMainScale * secMainScale};
+          // a spline is linear in its parameters: scaling the function scales all of them, the mixed derivative included
+          double parscale[4] = {secMainScale, secMainScale, secMainScale, secMainScale};
           for (int iknot = 0, ind = 0; iknot < spline.getNumberOfKnots(); iknot++) {
             for (int ipar = 0; ipar < nKnotPar1d; ++ipar) {
               for (int idim = 0; idim < 3; idim++, ind++) {
@@ -1097,10 +1485,11 @@ void TPCFastSpaceChargeCorrectionHelper::addCorrections(
 
           auto& linfo = corr.getRowInfo(row);
 
-          double scaleU = rowInfo.gridMeasured.getYscale() / linfo.gridMeasured.getYscale();
-          double scaleV = rowInfo.gridMeasured.getZscale() / linfo.gridMeasured.getZscale();
-          double scaleRealU = rowInfo.gridReal.getYscale() / linfo.gridReal.getYscale();
-          double scaleRealV = rowInfo.gridReal.getZscale() / linfo.gridReal.getZscale();
+          // chain rule for the derivatives: u = (y - y0) * yScale, v = (z - z0) * zScale => d/du_main = (du_corr / du_main) d/du_corr
+          double scaleU = linfo.gridMeasured.getYscale() / rowInfo.gridMeasured.getYscale();
+          double scaleV = linfo.gridMeasured.getZscale() / rowInfo.gridMeasured.getZscale();
+          double scaleRealU = linfo.gridReal.getYscale() / rowInfo.gridReal.getYscale();
+          double scaleRealV = linfo.gridReal.getZscale() / rowInfo.gridReal.getZscale();
 
           for (int iu = 0; iu < gridU.getNumberOfKnots(); iu++) {
             double u = gridU.getKnot(iu).u;
@@ -1116,7 +1505,8 @@ void TPCFastSpaceChargeCorrectionHelper::addCorrections(
                 float lu, lv, ls;
                 corr.convLocalToGrid(sector, row, y, z, lu, lv, ls);
                 ls *= scale;
-                double parscale[4] = {ls, ls * scaleU, ls * scaleV, ls * ls * scaleU * scaleV};
+                // knot parameters: {S, dS/dv, dS/du, d2S/dudv}
+                double parscale[4] = {ls, ls * scaleV, ls * scaleU, ls * scaleU * scaleV};
                 const auto& spl = corr.getSplineForRow(row);
                 spl.interpolateParametersAtU(corr.getCorrectionData(sector, row), lu, lv, P);
                 for (int ipar = 0, ind = 0; ipar < nKnotPar1d; ++ipar) {
@@ -1126,13 +1516,21 @@ void TPCFastSpaceChargeCorrectionHelper::addCorrections(
                 }
               }
 
+              // TODO: the inverse corrections are added like the direct ones, i.e. the inverse of the sum is approximated by the scaled sum
+              // of the inverses, each one computed for its map alone. That holds only to lowest order: the added inverse is the added correction
+              // at the measured position of the added map alone instead of that of the sum (they differ by the main correction and by
+              // (1 - scale) x the added one), and the main inverse does not see the shift of the measured position by the added map. In a test
+              // with maps of PbPb run 568041 (a map with fine sector-edge knots plus its luminosity-derivative map scaled by 0.15) this roughly
+              // doubled the inverse error in the inner rows (99 % quantile ~80 -> ~150 um); each further added map contributes. Possible improvement: recompute the inverse of the summed map (initInverse with the list of
+              // corrections and scales) when the set of maps changes, and store for each added map its first-order term
+              // (1 + dC_main/dm)^-1 C_add(m) instead of its stand-alone inverse, so that the per-TF linear update stays as it is.
               float y, z;
               mainCorrection.convGridToRealLocal(sector, row, u, v, y, z);
               // return values: u, v, scaling factor
               float lu, lv, ls;
               corr.convRealLocalToGrid(sector, row, y, z, lu, lv, ls);
               ls *= scale;
-              double parscale[4] = {ls, ls * scaleRealU, ls * scaleRealV, ls * ls * scaleRealU * scaleRealV};
+              double parscale[4] = {ls, ls * scaleRealV, ls * scaleRealU, ls * scaleRealU * scaleRealV};
 
               { // inverse X correction
                 corr.getSplineInvXforRow(row).interpolateParametersAtU(corr.getCorrectionDataInvX(sector, row), lu, lv, P);

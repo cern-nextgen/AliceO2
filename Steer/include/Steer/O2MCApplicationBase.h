@@ -23,9 +23,14 @@
 #include "Rtypes.h" // for Int_t, Bool_t, Double_t, etc
 #include <TVirtualMC.h>
 #include "SimConfig/SimParams.h"
+#include <vector>
 
 namespace o2
 {
+namespace base
+{
+class Detector;
+}
 namespace steer
 {
 
@@ -46,6 +51,17 @@ class O2MCApplicationBase : public FairMCApplication
     initTrackRefHook();
   }
 
+  /// copy for a worker thread of multithreaded Geant4; the macro hooks are copied, not compiled again
+  O2MCApplicationBase(const O2MCApplicationBase& rhs)
+    : FairMCApplication(rhs),
+      mCutParams(rhs.mCutParams),
+      mModIdToName(rhs.mModIdToName),
+      mTrackRefFcn(rhs.mTrackRefFcn),
+      mKeepStepFcn(rhs.mKeepStepFcn),
+      mHasStepFilterMacro(rhs.mHasStepFilterMacro)
+  {
+  }
+
   ~O2MCApplicationBase() override = default;
 
   void Stepping() override;
@@ -56,6 +72,7 @@ class O2MCApplicationBase : public FairMCApplication
   void InitGeometry() override;
   bool MisalignGeometry() override;
   void AddParticles() override;
+  void AddIons() override;
 
   // specific implementation of our hard geometry limits
   double TrackingRmax() const override { return mCutParams.maxRTracking; }
@@ -75,6 +92,9 @@ class O2MCApplicationBase : public FairMCApplication
 
   double mLongestTrackTime = 0;
   bool mTrackSeedWarned{false}; // whether we already complained that seeding never fired
+
+  std::vector<o2::base::Detector*> mFinishEventHookDetectors; //! active detectors asking for finishEventHook
+  bool mFinishEventHookDetectorsSet{false};                   //! whether the list above was built
 
   /// whether this engine needs per-track seeding in PreTrack (Geant3 seeds at
   /// stack-pop time instead, see O2MCApplicationBase::seedsInPreTrack)

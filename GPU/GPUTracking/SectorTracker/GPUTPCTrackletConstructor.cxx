@@ -55,8 +55,8 @@ GPUd() void GPUTPCTrackletConstructor::StoreTracklet(int32_t /*nBlocks*/, int32_
 {
   // reconstruction of tracklets, tracklet store step
   const uint32_t nHits = r.mLastRow + 1 - r.mFirstRow;
-  if (nHits == 0 || r.mNHits == 0 || (r.mNHits < tracker.Param().tpcMinHitsB5(tParam.QPt() * tracker.Param().qptB5Scaler) || !CheckCov(tParam) || CAMath::Abs(tParam.GetQPt() * tracker.Param().qptB5Scaler) > tracker.Param().rec.maxTrackQPtB5)) {
-    CADEBUG(printf("    Rejected: nHits %d QPt %f MinHits %d MaxQPt %f CheckCov %d\n", r.mNHits, tParam.QPt(), tracker.Param().tpcMinHitsB5(tParam.QPt() * tracker.Param().qptB5Scaler), tracker.Param().rec.maxTrackQPtB5, (int32_t)CheckCov(tParam)));
+  if (nHits == 0 || r.mNHits == 0 || (r.mNHits < tracker.Param().tpcMinHitsB5Abs(CAMath::Abs(tParam.QPt() * tracker.Param().qptB5Scaler)) || !CheckCov(tParam) || CAMath::Abs(tParam.GetQPt() * tracker.Param().qptB5Scaler) > tracker.Param().rec.maxTrackQPtB5)) {
+    CADEBUG(printf("    Rejected: nHits %d QPt %f MinHits %d MaxQPt %f CheckCov %d\n", r.mNHits, tParam.QPt(), tracker.Param().tpcMinHitsB5Abs(CAMath::Abs(tParam.QPt() * tracker.Param().qptB5Scaler)), tracker.Param().rec.maxTrackQPtB5, (int32_t)CheckCov(tParam)));
     return;
   }
 
@@ -87,11 +87,7 @@ GPUd() void GPUTPCTrackletConstructor::StoreTracklet(int32_t /*nBlocks*/, int32_
   tracklet.SetParam(tParam.GetParam());
   int32_t w = tracker.CalculateHitWeight(r.mNHits, tParam.GetChi2());
   tracklet.SetHitWeight(w);
-#ifdef __HIPCC__ // Todo: fixme!
-  for (int32_t iRow = r.mFirstRow - 1; ++iRow <= (int32_t)r.mLastRow; /*iRow++*/) {
-#else
   for (uint32_t iRow = r.mFirstRow; iRow <= r.mLastRow; iRow++) {
-#endif
     calink ih = rowHits[iRow];
     tracker.TrackletRowHits()[hitout + (iRow - r.mFirstRow)] = ih;
     if (ih != CALINK_INVAL && ih != CALINK_DEAD_CHANNEL) {
@@ -198,15 +194,9 @@ GPUdic(2, 1) void GPUTPCTrackletConstructor::UpdateTracklet(int32_t /*nBlocks*/,
           const float sErr2 = tracker.Param().GetSystematicClusterErrorIFC2(x, tParam.GetY(), tParam.GetZ(), tracker.ISector() >= 18);
           err2Y += sErr2;
           err2Z += sErr2;
-          const float kFactor = tracker.Param().rec.tpc.hitPickUpFactor * tracker.Param().rec.tpc.hitPickUpFactor * 3.5f * 3.5f;
-          float sy2 = kFactor * (tParam.Err2Y() + err2Y);
-          float sz2 = kFactor * (tParam.Err2Z() + err2Z);
-          if (sy2 > tracker.Param().rec.tpc.hitSearchArea2) {
-            sy2 = tracker.Param().rec.tpc.hitSearchArea2;
-          }
-          if (sz2 > tracker.Param().rec.tpc.hitSearchArea2) {
-            sz2 = tracker.Param().rec.tpc.hitSearchArea2;
-          }
+          const float kFactor = tracker.GetChiSeedFactor();
+          const float sy2 = CAMath::Min(kFactor * (tParam.Err2Y() + err2Y), tracker.Param().rec.tpc.hitSearchArea2);
+          const float sz2 = CAMath::Min(kFactor * (tParam.Err2Z() + err2Z), tracker.Param().rec.tpc.hitSearchArea2);
           dy = y - tParam.Y();
           dz = z - tParam.Z();
           if (dy * dy > sy2 || dz * dz > sz2) {
@@ -306,26 +296,18 @@ GPUdic(2, 1) void GPUTPCTrackletConstructor::UpdateTracklet(int32_t /*nBlocks*/,
           const float kFactor = tracker.Param().rec.tpc.hitPickUpFactor * tracker.Param().rec.tpc.hitPickUpFactor * 7.0f * 7.0f;
           const float maxWindow2 = tracker.Param().rec.tpc.hitSearchArea2;
           const float sy2 = CAMath::Min(maxWindow2, kFactor * (tParam.Err2Y() + err2Y));
-          const float sz2 = CAMath::Min(maxWindow2, kFactor * (tParam.Err2Z() + err2Z));
+          const float sz2 = CAMath::Min(maxWindow2, kFactor * (tParam.Err2Z() + err2Z)); // TODO: Double check if the factors are enough, errors could be larger with flags
 
           int32_t bin, ny, nz;
           row.Grid().GetBinArea(yUncorrected, zUncorrected + tParam.ZOffset(), CAMath::Sqrt(sy2), CAMath::Sqrt(sz2), bin, ny, nz);
           float ds = 1e6f;
 
-#ifdef __HIPCC__ // Todo: fixme!
-          for (int32_t k = -1; ++k <= nz; /*k++*/) {
-#else
           for (int32_t k = 0; k <= nz; k++) {
-#endif
             int32_t nBinsY = row.Grid().Ny();
             int32_t mybin = bin + k * nBinsY;
             uint32_t hitFst = firsthit[mybin];
             uint32_t hitLst = firsthit[mybin + ny + 1];
-#ifdef __HIPCC__ // Todo: fixme!
-            for (uint32_t ih = hitFst - 1; ++ih < hitLst; /*ih++*/) {
-#else
             for (uint32_t ih = hitFst; ih < hitLst; ih++) {
-#endif
               cahit2 hh = hits[ih];
               float y = y0 + hh.x * stepY;
               float z = z0 + hh.y * stepZ;
@@ -419,11 +401,7 @@ GPUdic(2, 1) void GPUTPCTrackletConstructor::DoTracklet(GPUconstantref() GPUTPCT
   r.mNHits = 0;
   CADEBUG(printf("Start tracklet\n"));
 
-#ifdef __HIPCC__ // Todo: fixme!
-  for (int32_t iStage = -1; ++iStage < 2; /*iStage++*/) {
-#else
   for (int32_t iStage = 0; iStage < 2; iStage++) {
-#endif
     for (; iRow != iRowEnd; iRow += r.mStage == 2 ? -1 : 1) {
       if (!r.mGo) {
         break;
@@ -440,17 +418,15 @@ GPUdic(2, 1) void GPUTPCTrackletConstructor::DoTracklet(GPUconstantref() GPUTPCT
     } else {
       r.mStage = 2;
       r.mNMissed = 0;
+      r.mNHits -= r.mNHitsEndRow;
       iRow = r.mEndRow;
       iRowEnd = -1;
       float x = tracker.Row(r.mEndRow).X();
       {
         float tmpY, tmpZ;
         if (tParam.GetPropagatedYZ(tracker.Param().bzCLight, x, tmpY, tmpZ)) {
-          if (tracker.ISector() < GPUTPCGeometry::NSECTORS / 2 ? (tmpZ < 0) : (tmpZ > 0)) {
-            tmpZ = 0;
-          } else if (tracker.ISector() < GPUTPCGeometry::NSECTORS / 2 ? (tmpZ > GPUTPCGeometry::TPCLength()) : (tmpZ < -GPUTPCGeometry::TPCLength())) {
-            tmpZ = tracker.ISector() < GPUTPCGeometry::NSECTORS / 2 ? GPUTPCGeometry::TPCLength() : -GPUTPCGeometry::TPCLength();
-          }
+          const bool aSide = tracker.ISector() < GPUTPCGeometry::NSECTORS / 2;
+          tmpZ = CAMath::Clamp(tmpZ, aSide ? 0.f : -GPUTPCGeometry::TPCLength(), aSide ? GPUTPCGeometry::TPCLength() : 0.f); // Into the drift volume of the side
           tracker.GetConstantMem()->calibObjects.fastTransform->InverseTransformYZtoX(tracker.ISector(), iRow, tmpY, tmpZ, x);
         } else {
           r.mGo = 0;
@@ -461,14 +437,9 @@ GPUdic(2, 1) void GPUTPCTrackletConstructor::DoTracklet(GPUconstantref() GPUTPCT
         CADEBUG(printf("%14s: SEA BACK  ROW %3d X %8.3f -", "", iRow, tParam.X()); for (int32_t i = 0; i < 5; i++) { printf(" %8.3f", tParam.Par()[i]); } printf(" -"); for (int32_t i = 0; i < 15; i++) { printf(" %8.3f", tParam.Cov()[i]); } printf("\n"));
         float err2Y, err2Z;
         tracker.GetErrors2Seeding(r.mEndRow, tParam, -1.f, err2Y, err2Z); // TODO: Use correct time
-        if (tParam.GetCov(0) < err2Y) {
-          tParam.SetCov(0, err2Y);
-        }
-        if (tParam.GetCov(2) < err2Z) {
-          tParam.SetCov(2, err2Z);
-        }
+        tParam.SetCov(0, CAMath::Max(tParam.GetCov(0), err2Y));
+        tParam.SetCov(2, CAMath::Max(tParam.GetCov(2), err2Z));
         CADEBUG(printf("%14s: SEA ADJUS ROW %3d X %8.3f -", "", iRow, tParam.X()); for (int32_t i = 0; i < 5; i++) { printf(" %8.3f", tParam.Par()[i]); } printf(" -"); for (int32_t i = 0; i < 15; i++) { printf(" %8.3f", tParam.Cov()[i]); } printf("\n"));
-        r.mNHits -= r.mNHitsEndRow;
       }
     }
   }
@@ -491,7 +462,7 @@ GPUdii() void GPUTPCTrackletConstructor::Thread(int32_t nBlocks, int32_t nThread
   }
 }
 
-template <> // FIXME: GPUgeneric() needed to make the clang spirv output link correctly
+template <> // GPUgeneric() needed due to C++ for OpenCL template deduction
 GPUd() int32_t GPUTPCTrackletConstructor::GPUTPCTrackletConstructorExtrapolationTracking<GPUgeneric() GPUTPCExtrapolationTracking::GPUSharedMemory>(GPUconstantref() GPUTPCTracker& GPUrestrict() tracker, GPUsharedref() GPUTPCExtrapolationTracking::GPUSharedMemory& sMem, MemLayout::wrapper<GPUTPCTrackParamSkeleton, MemLayout::reference_restrict> tParam, int32_t row, int32_t increment, int32_t iTracklet, calink* rowHits)
 {
   GPUTPCThreadMemory rMem;

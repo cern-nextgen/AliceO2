@@ -64,6 +64,7 @@ class GeneratorHybrid : public Generator
   Bool_t generateEvent() override;
   Bool_t importParticles() override;
   void updateHeader(o2::dataformats::MCEventHeader* eventHeader) override;
+  void stop() override; // end-of-stream hook that joins the TBB task pool
 
   Bool_t parseJSON(const std::string& path);
   Bool_t confSetter(const auto& gen);
@@ -119,6 +120,9 @@ class GeneratorHybrid : public Generator
   std::atomic<bool> mStopFlag;
   bool mIsInitialized = false;
 
+  // Hyperloop flag
+  const bool mIsHyperloop = Generator::isHyperloop();
+
   o2::dataformats::MCEventHeader mMCEventHeader; // to capture event headers
   int mHeaderGeneratorIndex = -1;                // index of the generator that updated the header in current event
 
@@ -131,6 +135,8 @@ class GeneratorHybrid : public Generator
   // parallel means that we have clones of the same generator collaborating on event generation
   // sequential means that events will be produced in the order given by fractions; async processing is still happening
   GenMode mGenerationMode = GenMode::kSeq; //!
+
+  ClassDefOverride(GeneratorHybrid, 0);
 };
 
 } // namespace eventgen

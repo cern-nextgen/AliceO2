@@ -76,10 +76,15 @@ class GPUKernelTemplate
       int32_t tmpBroadcast;
       int32_t warpPredicateSum[I / GPUCA_WARP_SIZE];
     };
+#elif defined(__METAL__) && defined(GPUCA_GPUCODE) // For Metal work-group collectives in GPUCommonAlgorithm.h
+    union {
+      int32_t tmpBroadcast;
+      int32_t warpPredicateSum[I / GPUCA_WARP_SIZE];
+    };
 #endif
   };
 
-  typedef GPUconstantref() GPUConstantMem processorType;
+  using processorType = GPUconstantref() GPUConstantMem;
   GPUhdi() constexpr static gpudatatypes::RecoStep GetRecoStep() { return gpudatatypes::RecoStep::NoRecoStep; }
   GPUhdi() static processorType* Processor(GPUConstantMem& processors)
   {

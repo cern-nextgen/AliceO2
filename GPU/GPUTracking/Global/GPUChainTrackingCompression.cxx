@@ -27,8 +27,15 @@
 #include "SimulationDataFormat/ConstMCTruthContainer.h"
 #include "SimulationDataFormat/MCCompLabel.h"
 #include "utils/strtag.h"
+#include "TPCClusterDecompressionFilter.inc"
 
+#include <algorithm>
 #include <numeric>
+#include <format>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <utility>
 
 using namespace o2::gpu;
 using namespace o2::tpc;
@@ -38,10 +45,10 @@ int32_t GPUChainTracking::RunTPCCompression()
   mRec->PushNonPersistentMemory(qStr2Tag("TPCCOMPR"));
   RecoStep myStep = RecoStep::TPCCompression;
   bool doGPU = GetRecoStepsGPU() & RecoStep::TPCCompression;
-  int32_t gatherMode = mRec->GetProcessingSettings().tpcCompressionGatherMode == -1 ? mRec->getGPUParameters(doGPU).par_COMP_GATHER_MODE : mRec->GetProcessingSettings().tpcCompressionGatherMode;
+  int32_t gatherMode = mRec->GetTPCCompressionGatherMode();
   GPUTPCCompression& Compressor = processors()->tpcCompressor;
   GPUTPCCompression& CompressorShadow = doGPU ? processorsShadow()->tpcCompressor : Compressor;
-  const auto& threadContext = GetThreadContext();
+  const auto& holdContext = GetThreadContext();
   if (mPipelineFinalizationCtx && GetProcessingSettings().doublePipelineClusterizer) {
     RecordMarker(&mEvents->single, 0);
   }
@@ -51,7 +58,7 @@ int32_t GPUChainTracking::RunTPCCompression()
   }
   SetupGPUProcessor(&Compressor, true);
   new (Compressor.mMemory) GPUTPCCompression::memory;
-  WriteToConstantMemory(myStep, (char*)&processors()->tpcCompressor - (char*)processors(), &CompressorShadow, sizeof(CompressorShadow), 0);
+  WriteToConstantMemory(myStep, &GPUConstantMem::tpcCompressor, CompressorShadow, 0);
   TransferMemoryResourcesToGPU(myStep, &Compressor, 0);
   runKernel<GPUMemClean16>(GetGridAutoStep(0, RecoStep::TPCCompression), CompressorShadow.mClusterStatus, Compressor.mMaxClusters * sizeof(CompressorShadow.mClusterStatus[0]));
   runKernel<GPUTPCCompressionKernels, GPUTPCCompressionKernels::step0attached>(GetGridAuto(0));
@@ -107,7 +114,7 @@ int32_t GPUChainTracking::RunTPCCompression()
     TransferMemoryResourcesToGPU(myStep, &Compressor, outputStream);
     constexpr uint32_t nBlocksDefault = 2;
     constexpr uint32_t nBlocksMulti = 1 + 2 * 200;
-    int32_t gatherModeKernel = mRec->GetProcessingSettings().tpcCompressionGatherModeKernel == -1 ? mRec->getGPUParameters(doGPU).par_COMP_GATHER_KERNEL : mRec->GetProcessingSettings().tpcCompressionGatherMode;
+    int32_t gatherModeKernel = mRec->GetProcessingSettings().tpcCompressionGatherModeKernel == -1 ? mRec->getGPUParameters(doGPU).par_COMP_GATHER_KERNEL : mRec->GetProcessingSettings().tpcCompressionGatherModeKernel;
     switch (gatherModeKernel) {
       case 0:
         runKernel<GPUTPCCompressionGatherKernels, GPUTPCCompressionGatherKernels::unbuffered>(GetGridBlkStep(nBlocksDefault, outputStream, RecoStep::TPCCompression));
@@ -183,10 +190,11 @@ int32_t GPUChainTracking::RunTPCCompression()
       GPUMemCpyAlways(myStep, O->sigmaTimeA + offset, P->sigmaTimeA + Compressor.mAttachedClusterFirstIndex[i], O->nTrackClusters[i] * sizeof(O->sigmaTimeA[0]), outputStream, direction);
 
       // First index stored with track
-      GPUMemCpyAlways(myStep, O->rowDiffA + offset - i, P->rowDiffA + Compressor.mAttachedClusterFirstIndex[i] + 1, (O->nTrackClusters[i] - 1) * sizeof(O->rowDiffA[0]), outputStream, direction);
-      GPUMemCpyAlways(myStep, O->sliceLegDiffA + offset - i, P->sliceLegDiffA + Compressor.mAttachedClusterFirstIndex[i] + 1, (O->nTrackClusters[i] - 1) * sizeof(O->sliceLegDiffA[0]), outputStream, direction);
-      GPUMemCpyAlways(myStep, O->padResA + offset - i, P->padResA + Compressor.mAttachedClusterFirstIndex[i] + 1, (O->nTrackClusters[i] - 1) * sizeof(O->padResA[0]), outputStream, direction);
-      GPUMemCpyAlways(myStep, O->timeResA + offset - i, P->timeResA + Compressor.mAttachedClusterFirstIndex[i] + 1, (O->nTrackClusters[i] - 1) * sizeof(O->timeResA[0]), outputStream, direction);
+      const uint32_t nTrackClustersReduced = O->nTrackClusters[i] ? O->nTrackClusters[i] - 1 : 0;
+      GPUMemCpyAlways(myStep, O->rowDiffA + offset - i, P->rowDiffA + Compressor.mAttachedClusterFirstIndex[i] + 1, nTrackClustersReduced * sizeof(O->rowDiffA[0]), outputStream, direction);
+      GPUMemCpyAlways(myStep, O->sliceLegDiffA + offset - i, P->sliceLegDiffA + Compressor.mAttachedClusterFirstIndex[i] + 1, nTrackClustersReduced * sizeof(O->sliceLegDiffA[0]), outputStream, direction);
+      GPUMemCpyAlways(myStep, O->padResA + offset - i, P->padResA + Compressor.mAttachedClusterFirstIndex[i] + 1, nTrackClustersReduced * sizeof(O->padResA[0]), outputStream, direction);
+      GPUMemCpyAlways(myStep, O->timeResA + offset - i, P->timeResA + Compressor.mAttachedClusterFirstIndex[i] + 1, nTrackClustersReduced * sizeof(O->timeResA[0]), outputStream, direction);
       offset += O->nTrackClusters[i];
     }
     GPUMemCpyAlways(myStep, O->qPtA, P->qPtA, O->nTracks * sizeof(O->qPtA[0]), outputStream, direction);
@@ -239,7 +247,7 @@ int32_t GPUChainTracking::RunTPCDecompression()
   }
   if (GetProcessingSettings().tpcUseOldCPUDecoding) {
     const bool runFiltering = needFullFiltering || runTimeBinCutFiltering;
-    const auto& threadContext = GetThreadContext();
+    const auto& holdContext = GetThreadContext();
     TPCClusterDecompressor decomp;
     auto allocatorFinal = [this](size_t size) {
       this->mInputsHost->mNClusterNative = this->mInputsShadow->mNClusterNative = size;
@@ -252,8 +260,9 @@ int32_t GPUChainTracking::RunTPCDecompression()
     };
     auto& decompressTimer = getTimer<TPCClusterDecompressor>("TPCDecompression", 0);
     auto allocatorUse = runFiltering ? std::function<ClusterNative*(size_t)>{allocatorTmp} : std::function<ClusterNative*(size_t)>{allocatorFinal};
+    const auto& filteredInput = RunTPCClusterFilterInput(mIOPtrs.tpcCompressedClusters, GetProcessingSettings().tpcInputFilter ? GetProcessingSettings().tpcInputFilter->chkFunction : nullptr);
     decompressTimer.Start();
-    if (decomp.decompress(mIOPtrs.tpcCompressedClusters, *mClusterNativeAccess, allocatorUse, param(), GetProcessingSettings().deterministicGPUReconstruction)) {
+    if (decomp.decompress(filteredInput ? *filteredInput : *mIOPtrs.tpcCompressedClusters, *mClusterNativeAccess, allocatorUse, param(), GetProcessingSettings().deterministicGPUReconstruction || GetProcessingSettings().debugLevel >= 4 || GetProcessingSettings().tpcSortClusters)) {
       GPUError("Error decompressing clusters");
       return 1;
     }
@@ -264,13 +273,8 @@ int32_t GPUChainTracking::RunTPCDecompression()
     mIOPtrs.clustersNative = mClusterNativeAccess.get();
     if (mRec->IsGPU()) {
       AllocateRegisteredMemory(mInputsHost->mResourceClusterNativeBuffer);
-      processorsShadow()->ioPtrs.clustersNative = mInputsShadow->mPclusterNativeAccess;
-      WriteToConstantMemory(RecoStep::TPCDecompression, (char*)&processors()->ioPtrs - (char*)processors(), &processorsShadow()->ioPtrs, sizeof(processorsShadow()->ioPtrs), 0);
-      *mInputsHost->mPclusterNativeAccess = *mIOPtrs.clustersNative;
-      mInputsHost->mPclusterNativeAccess->clustersLinear = mInputsShadow->mPclusterNativeBuffer;
-      mInputsHost->mPclusterNativeAccess->setOffsetPtrs();
       GPUMemCpy(RecoStep::TPCDecompression, mInputsShadow->mPclusterNativeBuffer, mIOPtrs.clustersNative->clustersLinear, sizeof(mIOPtrs.clustersNative->clustersLinear[0]) * mIOPtrs.clustersNative->nClustersTotal, 0, true);
-      TransferMemoryResourceLinkToGPU(RecoStep::TPCDecompression, mInputsHost->mResourceClusterNativeAccess, 0);
+      SetupClustersNativeOnGPU(RecoStep::TPCDecompression, *mIOPtrs.clustersNative, true, 0);
       SynchronizeStream(0);
     }
   } else {
@@ -279,21 +283,21 @@ int32_t GPUChainTracking::RunTPCDecompression()
     bool doGPU = GetRecoStepsGPU() & RecoStep::TPCDecompression;
     GPUTPCDecompression& Decompressor = processors()->tpcDecompressor;
     GPUTPCDecompression& DecompressorShadow = doGPU ? processorsShadow()->tpcDecompressor : Decompressor;
-    const auto& threadContext = GetThreadContext();
+    const auto& holdContext = GetThreadContext();
     CompressedClusters& inputGPU = Decompressor.mInputGPU;
     CompressedClusters& inputGPUShadow = DecompressorShadow.mInputGPU;
 
     if (cmprClsHost.nTracks && cmprClsHost.solenoidBz != -1e6f && cmprClsHost.solenoidBz != param().bzkG) {
-      throw std::runtime_error("Configured solenoid Bz " + std::to_string(param().bzkG) + " does not match value used for track model encoding " + std::to_string(cmprClsHost.solenoidBz));
+      throw std::runtime_error(std::format("Configured solenoid Bz {:f} does not match value used for track model encoding {:f}", param().bzkG, cmprClsHost.solenoidBz));
     }
     if (cmprClsHost.nTracks && cmprClsHost.maxTimeBin != -1e6 && cmprClsHost.maxTimeBin != param().continuousMaxTimeBin) {
-      throw std::runtime_error("Configured max time bin " + std::to_string(param().continuousMaxTimeBin) + " does not match value used for track model encoding " + std::to_string(cmprClsHost.maxTimeBin));
+      throw std::runtime_error(std::format("Configured max time bin {} does not match value used for track model encoding {}", param().continuousMaxTimeBin, cmprClsHost.maxTimeBin));
     }
 
     int32_t unattachedStream = mRec->NStreams() - 1;
     inputGPU = cmprClsHost;
     SetupGPUProcessor(&Decompressor, true);
-    WriteToConstantMemory(myStep, (char*)&processors()->tpcDecompressor - (char*)processors(), &DecompressorShadow, sizeof(DecompressorShadow), inputStream);
+    WriteToConstantMemory(myStep, &GPUConstantMem::tpcDecompressor, DecompressorShadow, inputStream);
     inputGPU = cmprClsHost;
 
     bool toGPU = true;
@@ -338,6 +342,7 @@ int32_t GPUChainTracking::RunTPCDecompression()
 
     TransferMemoryResourceLinkToHost(RecoStep::TPCDecompression, Decompressor.mResourceTmpIndexes, inputStream, nullptr, mEvents->stream, nStreams);
     SynchronizeStream(inputStream);
+    ReleaseEvent(mEvents->init, doGPU);
     uint32_t offset = 0;
     uint32_t decodedAttachedClusters = 0;
     for (uint32_t i = 0; i < NSECTORS; i++) {
@@ -361,7 +366,7 @@ int32_t GPUChainTracking::RunTPCDecompression()
       mClusterNativeAccess->clustersLinear = DecompressorShadow.mNativeClustersBuffer;
       mClusterNativeAccess->setOffsetPtrs();
       *Decompressor.mClusterNativeAccess = *mClusterNativeAccess;
-      WriteToConstantMemory(myStep, (char*)&processors()->tpcDecompressor - (char*)processors(), &DecompressorShadow, sizeof(DecompressorShadow), inputStream);
+      WriteToConstantMemory(myStep, &GPUConstantMem::tpcDecompressor, DecompressorShadow, inputStream);
       TransferMemoryResourceLinkToGPU(RecoStep::TPCDecompression, Decompressor.mResourceClusterNativeAccess, inputStream, &mEvents->single);
     } else { // If not filtering, directly allocate the final buffers
       mInputsHost->mNClusterNative = mInputsShadow->mNClusterNative = cmprClsHost.nAttachedClusters + cmprClsHost.nUnattachedClusters;
@@ -371,14 +376,11 @@ int32_t GPUChainTracking::RunTPCDecompression()
       Decompressor.mNativeClustersBuffer = mInputsHost->mPclusterNativeOutput;
       DecompressorShadow.mClusterNativeAccess = mInputsShadow->mPclusterNativeAccess;
       Decompressor.mClusterNativeAccess = mInputsHost->mPclusterNativeAccess;
-      WriteToConstantMemory(myStep, (char*)&processors()->tpcDecompressor - (char*)processors(), &DecompressorShadow, sizeof(DecompressorShadow), inputStream);
+      WriteToConstantMemory(myStep, &GPUConstantMem::tpcDecompressor, DecompressorShadow, inputStream);
       if (doGPU) {
         mClusterNativeAccess->clustersLinear = mInputsShadow->mPclusterNativeBuffer;
         mClusterNativeAccess->setOffsetPtrs();
-        *mInputsHost->mPclusterNativeAccess = *mClusterNativeAccess;
-        processorsShadow()->ioPtrs.clustersNative = mInputsShadow->mPclusterNativeAccess;
-        WriteToConstantMemory(RecoStep::TPCDecompression, (char*)&processors()->ioPtrs - (char*)processors(), &processorsShadow()->ioPtrs, sizeof(processorsShadow()->ioPtrs), inputStream);
-        TransferMemoryResourceLinkToGPU(RecoStep::TPCDecompression, mInputsHost->mResourceClusterNativeAccess, inputStream, &mEvents->single);
+        SetupClustersNativeOnGPU(RecoStep::TPCDecompression, *mClusterNativeAccess, false, inputStream, &mEvents->single);
       }
       mIOPtrs.clustersNative = mClusterNativeAccess.get();
       mClusterNativeAccess->clustersLinear = mInputsHost->mPclusterNativeOutput;
@@ -399,7 +401,7 @@ int32_t GPUChainTracking::RunTPCDecompression()
 
     if (runTimeBinCutFiltering) { // If filtering is applied, count how many clusters will remain after filtering and allocate final buffers accordingly
       AllocateRegisteredMemory(Decompressor.mResourceNClusterPerSectorRow);
-      WriteToConstantMemory(myStep, (char*)&processors()->tpcDecompressor - (char*)processors(), &DecompressorShadow, sizeof(DecompressorShadow), unattachedStream);
+      WriteToConstantMemory(myStep, &GPUConstantMem::tpcDecompressor, DecompressorShadow, unattachedStream);
       runKernel<GPUMemClean16>({GetGridAutoStep(unattachedStream, RecoStep::TPCDecompression), krnlRunRangeNone}, DecompressorShadow.mNClusterPerSectorRow, NSECTORS * GPUTPCGeometry::NROWS * sizeof(DecompressorShadow.mNClusterPerSectorRow[0]));
       runKernel<GPUTPCDecompressionUtilKernels, GPUTPCDecompressionUtilKernels::countFilteredClusters>(GetGridAutoStep(unattachedStream, RecoStep::TPCDecompression));
       TransferMemoryResourceLinkToHost(RecoStep::TPCDecompression, Decompressor.mResourceNClusterPerSectorRow, unattachedStream);
@@ -410,7 +412,7 @@ int32_t GPUChainTracking::RunTPCDecompression()
       AllocateRegisteredMemory(mInputsHost->mResourceClusterNativeBuffer);
       DecompressorShadow.mNativeClustersBuffer = mInputsShadow->mPclusterNativeBuffer;
       Decompressor.mNativeClustersBuffer = mInputsHost->mPclusterNativeOutput;
-      WriteToConstantMemory(myStep, (char*)&processors()->tpcDecompressor - (char*)processors(), &DecompressorShadow, sizeof(DecompressorShadow), unattachedStream);
+      WriteToConstantMemory(myStep, &GPUConstantMem::tpcDecompressor, DecompressorShadow, unattachedStream);
       for (uint32_t i = 0; i < NSECTORS; i++) {
         for (uint32_t j = 0; j < GPUTPCGeometry::NROWS; j++) {
           mClusterNativeAccess->nClusters[i][j] = Decompressor.mNClusterPerSectorRow[i * GPUTPCGeometry::NROWS + j];
@@ -419,10 +421,7 @@ int32_t GPUChainTracking::RunTPCDecompression()
       if (doGPU) {
         mClusterNativeAccess->clustersLinear = mInputsShadow->mPclusterNativeBuffer;
         mClusterNativeAccess->setOffsetPtrs();
-        *mInputsHost->mPclusterNativeAccess = *mClusterNativeAccess;
-        processorsShadow()->ioPtrs.clustersNative = mInputsShadow->mPclusterNativeAccess;
-        WriteToConstantMemory(RecoStep::TPCDecompression, (char*)&processors()->ioPtrs - (char*)processors(), &processorsShadow()->ioPtrs, sizeof(processorsShadow()->ioPtrs), unattachedStream);
-        TransferMemoryResourceLinkToGPU(RecoStep::TPCDecompression, mInputsHost->mResourceClusterNativeAccess, unattachedStream);
+        SetupClustersNativeOnGPU(RecoStep::TPCDecompression, *mClusterNativeAccess, false, unattachedStream);
       }
       mIOPtrs.clustersNative = mClusterNativeAccess.get();
       mClusterNativeAccess->clustersLinear = mInputsHost->mPclusterNativeOutput;
@@ -431,17 +430,10 @@ int32_t GPUChainTracking::RunTPCDecompression()
       GPUMemCpy(RecoStep::TPCDecompression, mInputsHost->mPclusterNativeOutput, DecompressorShadow.mNativeClustersBuffer, sizeof(Decompressor.mNativeClustersBuffer[0]) * nClustersFinal, unattachedStream, false);
       SynchronizeStream(unattachedStream);
     }
-    if (GetProcessingSettings().deterministicGPUReconstruction || GetProcessingSettings().debugLevel >= 4) {
+    if (GetProcessingSettings().deterministicGPUReconstruction || GetProcessingSettings().debugLevel >= 4 || GetProcessingSettings().tpcSortClusters) {
       runKernel<GPUTPCDecompressionUtilKernels, GPUTPCDecompressionUtilKernels::sortPerSectorRow>(GetGridAutoStep(unattachedStream, RecoStep::TPCDecompression));
-      const ClusterNativeAccess* decoded = mIOPtrs.clustersNative;
       if (doGPU) {
-        for (uint32_t i = 0; i < NSECTORS; i++) {
-          for (uint32_t j = 0; j < GPUTPCGeometry::NROWS; j++) {
-            ClusterNative* begin = mInputsHost->mPclusterNativeOutput + decoded->clusterOffset[i][j];
-            ClusterNative* end = begin + decoded->nClusters[i][j];
-            std::sort(begin, end);
-          }
-        }
+        SortClusters(false, false, mClusterNativeAccess.get(), mInputsHost->mPclusterNativeOutput);
       }
       SynchronizeStream(unattachedStream);
     }
@@ -453,8 +445,54 @@ int32_t GPUChainTracking::RunTPCDecompression()
     tmpParam.reset();
     WriteConstantParams();
   }
+  if (mIOPtrs.tpcCompressedClustersMC) {
+    if (mIOPtrs.tpcCompressedClustersMC->getIndexedSize() != mIOPtrs.clustersNative->nClustersTotal) {
+      GPUError("Number of MC labels for compressed clusters (%u) does not match number of decoded clusters (%u)", (uint32_t)mIOPtrs.tpcCompressedClustersMC->getIndexedSize(), (uint32_t)mIOPtrs.clustersNative->nClustersTotal);
+      return 1;
+    }
+    mClusterNativeAccess->clustersMCTruth = mIOPtrs.tpcCompressedClustersMC;
+  }
   DoDebugDump(GPUChainTrackingDebugFlags::TPCDecompressedClusters, &GPUChainTracking::DumpClusters, *mDebugFile, mIOPtrs.clustersNative);
   return 0;
+}
+
+namespace
+{
+template <class T>
+void writeReducedClusterLabels(const ClusterNativeAccess& clusters, std::pair<o2::dataformats::ConstMCLabelContainer*, o2::dataformats::ConstMCLabelContainerView*> labelBuffer, T&& rejectCluster)
+{
+  o2::dataformats::MCLabelContainer tmpContainer;
+  uint32_t nOutput = 0;
+  for (uint32_t i = 0; i < clusters.nClustersTotal; i++) {
+    if (!rejectCluster(i)) {
+      for (const auto& element : clusters.clustersMCTruth->getLabels(i)) {
+        tmpContainer.addElement(nOutput, element);
+      }
+      nOutput++;
+    }
+  }
+  tmpContainer.flatten_to(*labelBuffer.first);
+  *labelBuffer.second = *labelBuffer.first;
+}
+} // namespace
+
+void GPUChainTracking::GenerateCompressionMCLabels(const GPUChainTracking& chainSync)
+{
+  const GPUTrackingInOutPointers& ioPtrs = chainSync.mIOPtrs;
+  if (!ioPtrs.clustersNative || !ioPtrs.clustersNative->clustersMCTruth || !ioPtrs.mergedTrackHitAttachment || !ioPtrs.mergedTracks) {
+    throw std::runtime_error("Cannot generate MC labels for compressed clusters, need clusters with MC labels and merged tracks with cluster attachment of the sync chain");
+  }
+  for (uint32_t i = 0; i < NSECTORS; i++) { // The decoded clusters get sorted, so the labels match only if the clusters before the compression were sorted as well
+    for (uint32_t j = 0; j < GPUTPCGeometry::NROWS; j++) {
+      if (!std::is_sorted(ioPtrs.clustersNative->clusters[i][j], ioPtrs.clustersNative->clusters[i][j] + ioPtrs.clustersNative->nClusters[i][j])) {
+        throw std::runtime_error("Cannot generate MC labels for compressed clusters, clusters of sync chain are not sorted");
+      }
+    }
+  }
+  mIOMem.clusterNativeMCView = std::make_unique<o2::dataformats::ConstMCLabelContainerView>();
+  mIOMem.clusterNativeMCBuffer = std::make_unique<o2::dataformats::ConstMCLabelContainer>();
+  writeReducedClusterLabels(*ioPtrs.clustersNative, {mIOMem.clusterNativeMCBuffer.get(), mIOMem.clusterNativeMCView.get()}, [&chainSync, &ioPtrs](uint32_t i) { return GPUTPCCompression::isClusterRejected(i, chainSync.GetParam(), ioPtrs); });
+  mIOPtrs.tpcCompressedClustersMC = mIOMem.clusterNativeMCView.get();
 }
 
 void GPUChainTracking::WriteReducedClusters()
@@ -491,21 +529,14 @@ void GPUChainTracking::WriteReducedClusters()
   }
 
   nOutput = 0;
-  o2::dataformats::MCLabelContainer tmpContainer;
   for (uint32_t i = 0; i < mIOPtrs.clustersNative->nClustersTotal; i++) {
     if (!Compressor.rejectCluster(i, param(), mIOPtrs)) {
-      if (mIOPtrs.clustersNative->clustersMCTruth) {
-        for (const auto& element : mIOPtrs.clustersNative->clustersMCTruth->getLabels(i)) {
-          tmpContainer.addElement(nOutput, element);
-        }
-      }
       clBuffer[nOutput++] = mIOPtrs.clustersNative->clustersLinear[i];
     }
   }
   mIOPtrs.clustersNativeReduced = mClusterNativeAccessReduced.get();
   if (mIOPtrs.clustersNative->clustersMCTruth) {
-    tmpContainer.flatten_to(*labelBuffer.first);
-    *labelBuffer.second = *labelBuffer.first;
+    writeReducedClusterLabels(*mIOPtrs.clustersNative, labelBuffer, [this, &Compressor](uint32_t i) { return Compressor.rejectCluster(i, param(), mIOPtrs); });
     mClusterNativeAccessReduced->clustersMCTruth = labelBuffer.second;
   }
 }

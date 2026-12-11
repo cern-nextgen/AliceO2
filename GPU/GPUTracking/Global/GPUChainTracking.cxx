@@ -16,6 +16,17 @@
 #include "SimulationDataFormat/MCTruthContainer.h"
 #include <fstream>
 #include <chrono>
+#include <mutex>
+#include <format>
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "GPUChainTracking.h"
 #include "GPUChainTrackingGetters.inc"
@@ -61,6 +72,17 @@ using namespace o2::gpu;
 using namespace o2::tpc;
 using namespace o2::trd;
 
+static void CopyNonNullCalibPointers(GPUCalibObjectsConst& dst, const GPUCalibObjectsConst& src) // Overwrite the pointers in dst with the non-null pointers of src
+{
+  void* const* pSrc = (void* const*)&src; // TODO: Improve once we have C++26 and reflection
+  void** pDst = (void**)&dst;
+  for (uint32_t i = 0; i < sizeof(dst) / sizeof(void*); i++) {
+    if (pSrc[i]) {
+      pDst[i] = pSrc[i];
+    }
+  }
+}
+
 GPUChainTracking::GPUChainTracking(GPUReconstruction* rec, uint32_t maxTPCHits, uint32_t maxTRDTracklets) : GPUChain(rec), mIOPtrs(processors()->ioPtrs), mInputsHost(new GPUTrackingInputProvider), mInputsShadow(new GPUTrackingInputProvider), mClusterNativeAccess(new ClusterNativeAccess), mTriggerBuffer(new GPUTriggerOutputs), mMaxTPCHits(maxTPCHits), mMaxTRDTracklets(maxTRDTracklets), mDebugFile(new std::ostream(nullptr))
 {
   ClearIOPointers();
@@ -84,9 +106,18 @@ void GPUChainTracking::RegisterPermanentMemoryAndProcessors()
   }
 
   mRec->RegisterGPUProcessor(mInputsHost.get(), mRec->IsGPU());
-  if (GetRecoSteps() & RecoStep::TPCSectorTracking) {
-    for (uint32_t i = 0; i < NSECTORS; i++) {
+  for (uint32_t i = 0; i < NSECTORS; i++) {
+    if (GetRecoSteps() & RecoStep::TPCSectorTracking) {
+      processors()->tpcTrackers[i].SetSector(i);
       mRec->RegisterGPUProcessor(&processors()->tpcTrackers[i], GetRecoStepsGPU() & RecoStep::TPCSectorTracking);
+    }
+    if (GetRecoSteps() & RecoStep::TPCClusterFinding) {
+      processors()->tpcClusterer[i].mISector = i;
+      mRec->RegisterGPUProcessor(&processors()->tpcClusterer[i], GetRecoStepsGPU() & RecoStep::TPCClusterFinding);
+#ifdef GPUCA_HAS_ONNX
+      processors()->tpcNNClusterer[i].mISector = i;
+      mRec->RegisterGPUProcessor(&processors()->tpcNNClusterer[i], GetRecoStepsGPU() & RecoStep::TPCClusterFinding);
+#endif
     }
   }
   if (GetRecoSteps() & RecoStep::TPCMerging) {
@@ -103,14 +134,6 @@ void GPUChainTracking::RegisterPermanentMemoryAndProcessors()
   }
   if (GetRecoSteps() & RecoStep::TPCDecompression) {
     mRec->RegisterGPUProcessor(&processors()->tpcDecompressor, GetRecoStepsGPU() & RecoStep::TPCDecompression);
-  }
-  if (GetRecoSteps() & RecoStep::TPCClusterFinding) {
-    for (uint32_t i = 0; i < NSECTORS; i++) {
-      mRec->RegisterGPUProcessor(&processors()->tpcClusterer[i], GetRecoStepsGPU() & RecoStep::TPCClusterFinding);
-#ifdef GPUCA_HAS_ONNX
-      mRec->RegisterGPUProcessor(&processors()->tpcNNClusterer[i], GetRecoStepsGPU() & RecoStep::TPCClusterFinding);
-#endif
-    }
   }
   if (GetRecoSteps() & RecoStep::Refit) {
     mRec->RegisterGPUProcessor(&processors()->trackingRefit, GetRecoStepsGPU() & RecoStep::Refit);
@@ -167,8 +190,9 @@ void GPUChainTracking::RegisterGPUProcessors()
 
 void GPUChainTracking::MemorySize(size_t& gpuMem, size_t& pageLockedHostMem)
 {
+  const int32_t gatherMode = mRec->GetTPCCompressionGatherMode();
   gpuMem = constants::GPU_DEFAULT_MEMORY_SIZE;
-  pageLockedHostMem = constants::GPU_DEFAULT_HOST_MEMORY_SIZE;
+  pageLockedHostMem = constants::GPU_DEFAULT_HOST_MEMORY_SIZE * (gatherMode < 2 ? 2 : 1) + (gatherMode == 1 ? 2 * 1024 * 1024 * 1024ull : 0); // Gather mode 1 gathers the compressed clusters in host memory
 }
 
 bool GPUChainTracking::ValidateSteps()
@@ -257,17 +281,17 @@ bool GPUChainTracking::ValidateSteps()
 
 bool GPUChainTracking::ValidateSettings()
 {
-  int32_t gatherMode = mRec->GetProcessingSettings().tpcCompressionGatherMode == -1 ? mRec->getGPUParameters(mRec->GetRecoStepsGPU() & gpudatatypes::RecoStep::TPCCompression).par_COMP_GATHER_MODE : mRec->GetProcessingSettings().tpcCompressionGatherMode;
-  if ((param().rec.tpc.nWays & 1) == 0) {
-    GPUError("nWay setting musst be odd number!");
-    return false;
-  }
-  if (param().rec.tpc.mergerInterpolateErrors && param().rec.tpc.nWays < 3) {
-    GPUError("Cannot do error interpolation with NWays < 3!");
+  int32_t gatherMode = mRec->GetTPCCompressionGatherMode();
+  if (param().rec.tpc.rebuildTrackInFit && (param().rec.tpc.rebuildTrackInFitClusterCandidates == 0 || param().rec.tpc.rebuildTrackInFitClusterCandidates > 13)) {
+    GPUError("Need between 1 and 13 cluster candidates to rebuild tracks during fit");
     return false;
   }
   if (param().continuousMaxTimeBin > (int32_t)GPUSettings::TPC_MAX_TF_TIME_BIN) {
     GPUError("configured max time bin exceeds 256 orbits");
+    return false;
+  }
+  if ((param().rec.fitInProjectionsMinNDF & 1) == 0) {
+    GPUError("fitInProjectionsMinNDF must be an odd number");
     return false;
   }
   if ((GetRecoStepsGPU() & RecoStep::TPCClusterFinding) && std::max(GetProcessingSettings().nTPCClustererLanes + 1, GetProcessingSettings().nTPCClustererLanes * 2) + (GetProcessingSettings().doublePipeline ? 1 : 0) > (int32_t)mRec->NStreams()) {
@@ -280,6 +304,14 @@ bool GPUChainTracking::ValidateSettings()
   }
   if (mRec->IsGPU() && (GetProcessingSettings().clusterizerZSSanityCheck || GetProcessingSettings().mergerSanityCheck)) {
     GPUError("Clusterizer and merger Sanity checks only supported when not running on GPU");
+    return false;
+  }
+  if ((GetRecoSteps() & RecoStep::Refit) && param().rec.trackingRefitO2Tracks && (GetProcessingSettings().createO2Output == 0 || ((GetRecoStepsGPU() & RecoStep::Refit) && GetProcessingSettings().clearO2OutputFromGPU))) {
+    GPUError("trackingRefitO2Tracks needs the O2 track output (createO2Output > 0), and on the GPU it must not be freed (clearO2OutputFromGPU)");
+    return false;
+  }
+  if (mRec->IsGPU() && GetProcessingSettings().debug.tpcMergerFitOnCPUSingleThread) {
+    GPUError("tpcMergerFitOnCPUSingleThread only supported when not running on GPU");
     return false;
   }
   if (GetProcessingSettings().tpcWriteClustersAfterRejection && (mRec->IsGPU() || param().rec.tpc.compressionTypeMask || !(GetRecoSteps() & gpudatatypes::RecoStep::TPCCompression))) {
@@ -311,7 +343,7 @@ bool GPUChainTracking::ValidateSettings()
       return false;
     }
   }
-  if ((GetRecoStepsGPU() & gpudatatypes::RecoStep::TPCCompression) && !(GetRecoStepsGPU() & gpudatatypes::RecoStep::TPCCompression) && (gatherMode == 1 || gatherMode == 3)) {
+  if ((GetRecoSteps() & gpudatatypes::RecoStep::TPCCompression) && !(GetRecoStepsGPU() & gpudatatypes::RecoStep::TPCCompression) && (gatherMode == 1 || gatherMode == 3)) {
     GPUError("Invalid tpcCompressionGatherMode for compression on CPU");
     return false;
   }
@@ -333,15 +365,19 @@ bool GPUChainTracking::ValidateSettings()
       return false;
     }
   }
+  if (GetProcessingSettings().tpcInputFilter && !GetProcessingSettings().tpcUseOldCPUDecoding) {
+    GPUError("CTF Skimming requires tpcUseOldCPUDecoding");
+    return false;
+  }
   return true;
 }
 
 int32_t GPUChainTracking::Init()
 {
-  const auto& threadContext = GetThreadContext();
+  const auto& holdContext = GetThreadContext();
   if (GetProcessingSettings().debugLevel >= 1) {
     printf("Enabled Reconstruction Steps: 0x%x (on GPU: 0x%x)", (int32_t)GetRecoSteps().get(), (int32_t)GetRecoStepsGPU().get());
-    for (uint32_t i = 0; i < sizeof(gpudatatypes::RECO_STEP_NAMES) / sizeof(gpudatatypes::RECO_STEP_NAMES[0]); i++) {
+    for (int32_t i = 0; i < gpudatatypes::N_RECO_STEPS; i++) {
       if (GetRecoSteps().isSet(1u << i)) {
         printf(" - %s", gpudatatypes::RECO_STEP_NAMES[i]);
         if (GetRecoStepsGPU().isSet(1u << i)) {
@@ -368,7 +404,7 @@ int32_t GPUChainTracking::Init()
   if (GPUQA::QAAvailable() && (GetProcessingSettings().runQA || GetProcessingSettings().eventDisplay)) {
     auto& qa = mQAFromForeignChain ? mQAFromForeignChain->mQA : mQA;
     if (!qa) {
-      qa.reset(new GPUQA(this));
+      qa = std::make_unique<GPUQA>(this);
     }
   }
   if (GetProcessingSettings().eventDisplay) {
@@ -385,12 +421,12 @@ int32_t GPUChainTracking::Init()
     UpdateGPUCalibObjects(-1);
     UpdateGPUCalibObjectsPtrs(-1); // First initialization, for users not using RunChain
     processorsShadow()->errorCodes.setMemory(mInputsShadow->mErrorCodes);
-    WriteToConstantMemory(RecoStep::NoRecoStep, (char*)&processors()->errorCodes - (char*)processors(), &processorsShadow()->errorCodes, sizeof(processorsShadow()->errorCodes), -1);
+    WriteToConstantMemory(RecoStep::NoRecoStep, &GPUConstantMem::errorCodes, processorsShadow()->errorCodes, -1);
     TransferMemoryResourceLinkToGPU(RecoStep::NoRecoStep, mInputsHost->mResourceErrorCodes);
   }
 
-  if (GetProcessingSettings().debugLevel >= 6) {
-    std::string filename = std::string(mRec->IsGPU() ? "GPU" : "CPU") + (mRec->slaveId() != -1 ? (std::string("_slave") + std::to_string(mRec->slaveId())) : std::string(mRec->slavesExist() ? "_master" : "")) + GetProcessingSettings().debugLogSuffix + ".out";
+  if (GetProcessingSettings().debugLevel >= 6 || GetProcessingSettings().debugDumpFinal) {
+    std::string filename = std::format("{}{}{}.out", mRec->IsGPU() ? "GPU" : "CPU", mRec->slaveId() != -1 ? std::format("_slave{}", mRec->slaveId()) : std::string(mRec->slavesExist() ? "_master" : ""), GetProcessingSettings().debugLogSuffix);
 
     bool hashOnly = GetProcessingSettings().debugDumpChecksum;
 
@@ -412,7 +448,6 @@ int32_t GPUChainTracking::Init()
 
 void GPUChainTracking::UpdateGPUCalibObjects(int32_t stream, const GPUCalibObjectsConst* ptrMask)
 {
-  // TODO: Is this correct?
   if (processors()->calibObjects.fastTransform && (ptrMask == nullptr || ptrMask->fastTransform)) {
     memcpy((void*)mFlatObjectsShadow.mCalibObjects.fastTransform, (const void*)processors()->calibObjects.fastTransform, processors()->calibObjects.fastTransform->size());
   }
@@ -447,7 +482,7 @@ void GPUChainTracking::UpdateGPUCalibObjects(int32_t stream, const GPUCalibObjec
   if (processors()->calibObjects.o2Propagator && (ptrMask == nullptr || ptrMask->o2Propagator)) {
     memcpy((void*)mFlatObjectsShadow.mCalibObjects.o2Propagator, (const void*)processors()->calibObjects.o2Propagator, sizeof(*processors()->calibObjects.o2Propagator));
     mFlatObjectsShadow.mCalibObjects.o2Propagator->setGPUField(&processorsDevice()->param.polynomialField);
-    mFlatObjectsShadow.mCalibObjects.o2Propagator->setMatLUT(mFlatObjectsShadow.mCalibObjects.matLUT);
+    mFlatObjectsShadow.mCalibObjects.o2Propagator->setMatLUT(mFlatObjectsDevice.mCalibObjects.matLUT);
   }
   TransferMemoryResourceLinkToGPU(RecoStep::NoRecoStep, mFlatObjectsShadow.mMemoryResFlat, stream);
   memcpy((void*)&processorsShadow()->calibObjects, (void*)&mFlatObjectsDevice.mCalibObjects, sizeof(mFlatObjectsDevice.mCalibObjects));
@@ -475,7 +510,7 @@ int32_t GPUChainTracking::ForceInitQA()
 {
   auto& qa = mQAFromForeignChain ? mQAFromForeignChain->mQA : mQA;
   if (!qa) {
-    qa.reset(new GPUQA(this));
+    qa = std::make_unique<GPUQA>(this);
   }
   if (!GetQA()->IsInitialized()) {
     return GetQA()->InitQA(GetProcessingSettings().runQA <= 0 ? -GetProcessingSettings().runQA : gpudatatypes::gpuqa::tasksAutomatic);
@@ -489,7 +524,7 @@ int32_t GPUChainTracking::Finalize()
     GetQA()->UpdateChain(this);
     GetQA()->DrawQAHistograms();
   }
-  if (GetProcessingSettings().debugLevel >= 6) {
+  if (GetProcessingSettings().debugLevel >= 6 || GetProcessingSettings().debugDumpFinal) {
     mDebugFile->flush();
     mDebugFileBuffer.close();
 
@@ -507,7 +542,6 @@ void* GPUChainTracking::GPUTrackingFlatObjects::SetPointersFlatObjects(void* mem
 {
   char* fastTransformBase = (char*)mem;
   if (mChainTracking->processors()->calibObjects.fastTransform) {
-    // TODO: Is this correct?!
     char* podBuf = nullptr;
     computePointerWithAlignment(mem, podBuf, mChainTracking->processors()->calibObjects.fastTransform->size()); // raw bytes
     mCalibObjects.fastTransform = reinterpret_cast<TPCFastTransformPOD*>(podBuf);
@@ -551,8 +585,7 @@ void* GPUChainTracking::GPUTrackingFlatObjects::SetPointersFlatObjects(void* mem
 void GPUChainTracking::ClearIOPointers()
 {
   std::memset((void*)&mIOPtrs, 0, sizeof(mIOPtrs));
-  mIOMem.~InOutMemory();
-  new (&mIOMem) InOutMemory;
+  mIOMem = {};
   mClusterNativeAccessReduced.reset(nullptr);
   if (mClusterNativeAccess.get()) {
     memset((void*)mClusterNativeAccess.get(), 0, sizeof(*mClusterNativeAccess));
@@ -588,7 +621,7 @@ void GPUChainTracking::AllocateIOMemory()
     ApplyRecursive{sectorTrackAllocator}(mIOPtrs.sectorTracks[i], mIOMem.sectorTracks[i]);
     AllocateIOMemoryHelper(mIOPtrs.nSectorClusters[i], mIOPtrs.sectorClusters[i], mIOMem.sectorClusters[i]);
   }
-  mIOMem.clusterNativeAccess.reset(new ClusterNativeAccess);
+  mIOMem.clusterNativeAccess = std::make_unique<ClusterNativeAccess>();
   std::memset(mIOMem.clusterNativeAccess.get(), 0, sizeof(ClusterNativeAccess)); // ClusterNativeAccess has no its own constructor
   AllocateIOMemoryHelper(mIOMem.clusterNativeAccess->nClustersTotal, mIOMem.clusterNativeAccess->clustersLinear, mIOMem.clustersNative);
   mIOPtrs.clustersNative = mIOMem.clusterNativeAccess->nClustersTotal ? mIOMem.clusterNativeAccess.get() : nullptr;
@@ -660,13 +693,7 @@ int32_t GPUChainTracking::DoQueuedUpdates(int32_t stream, bool updateSlave)
     if (mNewCalibObjects->o2Propagator && ((mNewCalibObjects->o2Propagator->getGPUField() != nullptr) ^ GetProcessingSettings().o2PropagatorUseGPUField)) {
       GPUFatal("GPU magnetic field for propagator requested, but received an O2 propagator without GPU field");
     }
-    void* const* pSrc = (void* const*)mNewCalibObjects.get();
-    void** pDst = (void**)&processors()->calibObjects;
-    for (uint32_t i = 0; i < sizeof(processors()->calibObjects) / sizeof(void*); i++) {
-      if (pSrc[i]) {
-        pDst[i] = pSrc[i];
-      }
-    }
+    CopyNonNullCalibPointers(processors()->calibObjects, *mNewCalibObjects);
     if (mNewCalibObjects->trdGeometry && (GetRecoSteps() & gpudatatypes::RecoStep::TRDTracking)) {
       if (GetProcessingSettings().trdTrackModelO2) {
         processors()->trdTrackerO2.UpdateGeometry();
@@ -711,9 +738,9 @@ int32_t GPUChainTracking::RunChain()
   if (GetProcessingSettings().autoAdjustHostThreads && !mRec->IsGPU()) {
     mRec->SetNActiveThreads(-1);
   }
-  const auto threadContext = GetThreadContext();
+  const auto holdContext = GetThreadContext();
   if (GetProcessingSettings().runCompressionStatistics && mCompressionStatistics == nullptr) {
-    mCompressionStatistics.reset(new GPUTPCClusterStatistics);
+    mCompressionStatistics = std::make_unique<GPUTPCClusterStatistics>();
   }
   const bool needQA = GPUQA::QAAvailable() && (GetProcessingSettings().runQA || (GetProcessingSettings().eventDisplay && (mIOPtrs.nMCInfosTPC || GetProcessingSettings().runMC)));
   if (needQA && GetQA()->IsInitialized() == false) {
@@ -722,9 +749,9 @@ int32_t GPUChainTracking::RunChain()
     }
   }
   if (needQA) {
-    mFractionalQAEnabled = GetProcessingSettings().qcRunFraction == 100.f || (uint32_t)(rand() % 10000) < (uint32_t)(GetProcessingSettings().qcRunFraction * 100);
+    mFractionalQAEnabled = GetProcessingSettings().qcRunFraction == 100.f || GPUReconstruction::GetRandom() % 10000 < (uint32_t)(GetProcessingSettings().qcRunFraction * 100);
   }
-  if (GetProcessingSettings().debugLevel >= 6) {
+  if (GetProcessingSettings().debugLevel >= 6 || GetProcessingSettings().debugDumpFinal) {
     *mDebugFile << "\n\nProcessing event " << mRec->getNEventsProcessed() << std::endl;
   }
   DoQueuedUpdates(0);
@@ -782,12 +809,12 @@ int32_t GPUChainTracking::RunChain()
     if (GetProcessingSettings().doublePipeline) {
       GPUChainTracking* foreignChain = (GPUChainTracking*)GetNextChainInQueue();
       if (foreignChain && foreignChain->mIOPtrs.tpcZS) {
-        if (GetProcessingSettings().debugLevel >= 3) {
+        if (GetProcessingSettings().debugLevel >= 3 && !GetProcessingSettings().debugSilent) {
           GPUInfo("Preempting tpcZS input of foreign chain");
         }
-        mPipelineFinalizationCtx.reset(new GPUChainTrackingFinalContext);
+        mPipelineFinalizationCtx = std::make_shared<GPUChainTrackingFinalContext>();
         mPipelineFinalizationCtx->rec = this->mRec;
-        foreignChain->mPipelineNotifyCtx = mPipelineFinalizationCtx.get();
+        foreignChain->mPipelineNotifyCtx = mPipelineFinalizationCtx;
       }
     }
     if (runRecoStep(RecoStep::TPCCompression, &GPUChainTracking::RunTPCCompression)) {
@@ -833,6 +860,10 @@ int32_t GPUChainTracking::RunChainFinalize()
     mCompressionStatistics->RunStatistics(mIOPtrs.clustersNative, &c, param(), GetProcessingSettings().runCompressionStatistics >= 2);
   }
 
+  if (GetProcessingSettings().debugDumpFinal && GetProcessingSettings().debugLevel < 6) {
+    DumpFinalOutput();
+  }
+
   if (GetProcessingSettings().outputSanityCheck) {
     OutputSanityCheck();
   }
@@ -870,24 +901,32 @@ int32_t GPUChainTracking::RunChainFinalize()
 
     mEventDisplay->WaitTillEventShown();
 
-    if (GetProcessingSettings().eventDisplay->EnableSendKey()) {
+    if (GetProcessingSettings().runsStandalone) {
       while (kbhit()) {
         getch();
       }
       GPUInfo("Press key for next event!");
     }
-
     int32_t iKey;
     do {
       usleep(10000);
-      if (GetProcessingSettings().eventDisplay->EnableSendKey()) {
+      if (GetProcessingSettings().runsStandalone) {
         iKey = kbhit() ? getch() : 0;
+        if (iKey == 27 && kbhit()) { // Escape sequence (arrow keys, ...), not the ESC key: the display translates up to 8 characters after the ESC
+          uint64_t extendedKey = 0;
+          for (uint32_t i = 0; kbhit(); i++) {
+            const int32_t c = getch();
+            extendedKey |= i < 8 ? (uint64_t)(uint8_t)c << (8 * i) : 0;
+          }
+          GetProcessingSettings().eventDisplay->sendExternalGUIKey(0, 1, extendedKey);
+          iKey = 0;
+        }
         if (iKey == 27) {
           GetProcessingSettings().eventDisplay->setDisplayControl(2);
         } else if (iKey == 'n') {
           break;
         } else if (iKey) {
-          GetProcessingSettings().eventDisplay->sendKey(iKey);
+          GetProcessingSettings().eventDisplay->sendExternalGUIKey(iKey);
         }
       }
     } while (GetProcessingSettings().eventDisplay->getDisplayControl() == 0);
@@ -925,7 +964,7 @@ int32_t GPUChainTracking::CheckErrorCodes(bool cpuOnly, bool forceShowErrors, st
   bool hasDebugError = false;
   for (int32_t i = 0; i < 1 + (!cpuOnly && mRec->IsGPU()); i++) {
     if (i) {
-      const auto& threadContext = GetThreadContext();
+      const auto& holdContext = GetThreadContext();
       if (GetProcessingSettings().doublePipeline) {
         TransferMemoryResourceLinkToHost(RecoStep::NoRecoStep, mInputsHost->mResourceErrorCodes, 0);
         SynchronizeStream(0);
@@ -934,19 +973,25 @@ int32_t GPUChainTracking::CheckErrorCodes(bool cpuOnly, bool forceShowErrors, st
       }
     }
     if (processors()->errorCodes.hasError()) {
-      static int32_t errorsShown = 0;
-      static bool quiet = false;
-      static std::chrono::time_point<std::chrono::steady_clock> silenceFrom;
-      if (!quiet && errorsShown++ >= 10 && GetProcessingSettings().throttleAlarms && !forceShowErrors) {
-        silenceFrom = std::chrono::steady_clock::now();
-        quiet = true;
-      } else if (quiet) {
-        auto currentTime = std::chrono::steady_clock::now();
-        std::chrono::duration<double> elapsed_seconds = currentTime - silenceFrom;
-        if (elapsed_seconds.count() > 60 * 10) {
-          quiet = false;
-          errorsShown = 1;
+      bool quiet = false;
+      if (GetProcessingSettings().throttleAlarms && !forceShowErrors) {
+        static std::mutex throttleMutex;
+        static int32_t errorsShown = 0;
+        static bool throttled = false;
+        static std::chrono::time_point<std::chrono::steady_clock> silenceFrom;
+        std::lock_guard<std::mutex> lock(throttleMutex);
+        if (!throttled && errorsShown++ >= 10) {
+          silenceFrom = std::chrono::steady_clock::now();
+          throttled = true;
+        } else if (throttled) {
+          auto currentTime = std::chrono::steady_clock::now();
+          std::chrono::duration<double> elapsed_seconds = currentTime - silenceFrom;
+          if (elapsed_seconds.count() > 60 * 10) {
+            throttled = false;
+            errorsShown = 1;
+          }
         }
+        quiet = throttled;
       }
       retVal = 1;
       if (GetProcessingSettings().throttleAlarms && !forceShowErrors) {
@@ -971,7 +1016,7 @@ int32_t GPUChainTracking::CheckErrorCodes(bool cpuOnly, bool forceShowErrors, st
           uint32_t nErrors = processors()->errorCodes.getNErrors();
           const uint32_t* pErrors = processors()->errorCodes.getErrorPtr();
           for (uint32_t j = 0; j < nErrors; j++) {
-            if (GetProcessingSettings().debugOnFailureErrorMask & (1 << pErrors[4 * j])) {
+            if (GetProcessingSettings().debugOnFailureErrorMask & (1ull << pErrors[4 * j])) {
               hasDebugError = true;
               break;
             }
@@ -991,8 +1036,8 @@ void GPUChainTracking::ClearErrorCodes(bool cpuOnly)
 {
   processors()->errorCodes.clear();
   if (mRec->IsGPU() && !cpuOnly) {
-    const auto& threadContext = GetThreadContext();
-    WriteToConstantMemory(RecoStep::NoRecoStep, (char*)&processors()->errorCodes - (char*)processors(), &processorsShadow()->errorCodes, sizeof(processorsShadow()->errorCodes), 0);
+    const auto& holdContext = GetThreadContext();
+    WriteToConstantMemory(RecoStep::NoRecoStep, &GPUConstantMem::errorCodes, processorsShadow()->errorCodes, 0);
     TransferMemoryResourceLinkToGPU(RecoStep::NoRecoStep, mInputsHost->mResourceErrorCodes, 0);
   }
 }
@@ -1001,20 +1046,14 @@ void GPUChainTracking::SetUpdateCalibObjects(const GPUCalibObjectsConst& obj, co
 {
   std::lock_guard lk(mMutexUpdateCalib);
   if (mNewCalibObjects) {
-    void* const* pSrc = (void* const*)&obj;
-    void** pDst = (void**)mNewCalibObjects.get();
-    for (uint32_t i = 0; i < sizeof(*mNewCalibObjects) / sizeof(void*); i++) {
-      if (pSrc[i]) {
-        pDst[i] = pSrc[i];
-      }
-    }
+    CopyNonNullCalibPointers(*mNewCalibObjects, obj);
   } else {
-    mNewCalibObjects.reset(new GPUCalibObjectsConst(obj));
+    mNewCalibObjects = std::make_unique<GPUCalibObjectsConst>(obj);
   }
   if (mNewCalibValues) {
     mNewCalibValues->updateFrom(&vals);
   } else {
-    mNewCalibValues.reset(new GPUNewCalibValues(vals));
+    mNewCalibValues = std::make_unique<GPUNewCalibValues>(vals);
   }
   mUpdateNewCalibObjects = true;
 }
@@ -1032,15 +1071,26 @@ void GPUChainTracking::SetO2Propagator(const o2::base::Propagator* prop)
   }
 }
 
-void GPUChainTracking::ApplySyncSettings(GPUSettingsProcessing& proc, GPUSettingsRec& rec, gpudatatypes::RecoStepField& steps, bool syncMode, int32_t dEdxMode)
+void GPUChainTracking::ApplySyncSettings(GPUSettingsProcessing& proc, GPUSettingsRec& rec, gpudatatypes::RecoStepField& steps, bool syncMode, bool asyncMode, int32_t dEdxMode)
 {
+  if (syncMode && asyncMode) {
+    throw std::runtime_error("Cannot apply sync and async settings at the same time");
+  }
   if (syncMode) {
     rec.useMatLUT = false;
+    // rec.tpc.followExtrapolationChi2Factor = 2; // TODO: might want to retest with future tracking versions
+    rec.tpc.rebuildTrackMaxNonIntCov = 0.f; // TODO: Need to check before data taking the performacne with and without (extrapolation tracking v.s. only track following and attaching adjacent)
+    proc.tpcDownscaledEdx = 127;
+  } else if (asyncMode) {
+    rec.useMatLUT = true;
+    proc.tpcDownscaledEdx = 0;
+    rec.tpc.disableMarkAdjacent = 0xFF;
+    rec.maxTrackQPtB5 = CAMath::Min(rec.maxTrackQPtB5, rec.tpc.rejectQPtB5 * 2.f); // Factor 2 since seeds Pt can be wrong
   }
   if (proc.rtc.optSpecialCode == -1) {
     proc.rtc.optSpecialCode = syncMode;
   }
   if (dEdxMode != -2) {
-    steps.setBits(gpudatatypes::RecoStep::TPCdEdx, dEdxMode == -1 ? !syncMode : (dEdxMode > 0));
+    steps.setBits(gpudatatypes::RecoStep::TPCdEdx, dEdxMode == -1 ? 1 : (dEdxMode > 0));
   }
 }

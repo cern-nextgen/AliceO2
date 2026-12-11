@@ -28,10 +28,8 @@
 #if !defined(GPUCA_GPUCODE)
 #include <cstring>
 #include <cmath>
-#include <algorithm>
-#include <stdexcept>
-#include <type_traits>
 
+#include "GPUChainTracking.h"
 #include "GPUReconstruction.h"
 #include "GPUMemorySizeScalers.h"
 #endif
@@ -93,12 +91,12 @@ void GPUTPCTracker::RegisterMemoryAllocation()
 {
   AllocateAndInitializeLate();
   bool reuseCondition = MemoryReuseAllowed();
-  GPUMemoryReuse reLinks{reuseCondition, GPUMemoryReuse::REUSE_1TO1, GPUMemoryReuse::TrackerDataLinks, (uint16_t)(mISector % mRec->GetProcessingSettings().nStreams)};
+  GPUMemoryReuse reLinks{reuseCondition, GPUMemoryReuse::REUSE_1TO1, GPUMemoryReuse::TrackerDataLinks, (uint16_t)GPUChainTracking::StreamForSector(mISector, mRec)};
   mMemoryResLinks = mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersDataLinks, GPUMemoryResource::MEMORY_SCRATCH | GPUMemoryResource::MEMORY_STACK, "TPCSectorLinks", reLinks);
   mMemoryResSectorScratch = mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersDataScratch, GPUMemoryResource::MEMORY_SCRATCH | GPUMemoryResource::MEMORY_STACK | GPUMemoryResource::MEMORY_CUSTOM, "TPCSectorScratch");
-  GPUMemoryReuse reWeights{reuseCondition, GPUMemoryReuse::REUSE_1TO1, GPUMemoryReuse::TrackerDataWeights, (uint16_t)(mISector % mRec->GetProcessingSettings().nStreams)};
+  GPUMemoryReuse reWeights{reuseCondition, GPUMemoryReuse::REUSE_1TO1, GPUMemoryReuse::TrackerDataWeights, (uint16_t)GPUChainTracking::StreamForSector(mISector, mRec)};
   mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersDataWeights, GPUMemoryResource::MEMORY_SCRATCH | GPUMemoryResource::MEMORY_STACK, "TPCSectorWeights", reWeights);
-  GPUMemoryReuse reScratch{reuseCondition, GPUMemoryReuse::REUSE_1TO1, GPUMemoryReuse::TrackerScratch, (uint16_t)(mISector % mRec->GetProcessingSettings().nStreams)};
+  GPUMemoryReuse reScratch{reuseCondition, GPUMemoryReuse::REUSE_1TO1, GPUMemoryReuse::TrackerScratch, (uint16_t)GPUChainTracking::StreamForSector(mISector, mRec)};
   mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersScratch, GPUMemoryResource::MEMORY_SCRATCH | GPUMemoryResource::MEMORY_STACK, "TPCTrackerScratch", reScratch);
   mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersScratchHost, GPUMemoryResource::MEMORY_SCRATCH_HOST, "TPCTrackerHost");
   mMemoryResCommon = mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersCommon, GPUMemoryResource::MEMORY_PERMANENT, "TPCTrackerCommon");
@@ -110,7 +108,6 @@ void GPUTPCTracker::RegisterMemoryAllocation()
     mMemoryResTracklets = mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersTracklets, type | GPUMemoryResource::MEMORY_STACK, "TPCTrackerTracklets");
   }
   mMemoryResOutput = mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersOutput, type, "TPCTrackerTracks"); // TODO: Ideally this should eventually go on the stack, so that we can free it after the first phase of track merging
-  mMemoryResExtrapCandidates = mRec->RegisterMemoryAllocation(this, &GPUTPCTracker::SetPointersExtrapolationCandidates, type, "TPCTrackerExtrapCandidates");
 }
 
 namespace {
@@ -149,24 +146,13 @@ GPUhd() void* GPUTPCTracker::SetPointersOutput(void* mem)
   auto track_helper = [&mem, this](auto& tracks) -> void { computePointerWithAlignment(mem, tracks, mNMaxTracks); };
   ApplyRecursive{track_helper}(mTracks);
   computePointerWithAlignment(mem, mTrackHits, mNMaxTrackHits);
-  return mem;
-}
-
-GPUhd() void* GPUTPCTracker::SetPointersExtrapolationCandidates(void* mem)
-{
-  computePointerWithAlignment(mem, mExtrapCandLocalTrackIdToLeft, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandLocalTrackIdToRight, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandRowIndexToLeft, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandRowIndexToRight, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandDirectionToLeft, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandDirectionToRight, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandSortedIndexToLeft, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandSortedIndexToRight, mNMaxTracks);
-  computePointerWithAlignment(mem, mExtrapCandSortTempMem, ExtrapCandSortTempMemSize(mNMaxTracks));
-  if (mRec->GetProcessingSettings().deterministicGPUReconstruction) {
-    computePointerWithAlignment(mem, mLocalSlotOf, mNMaxTracks);
-  } else {
-    mLocalSlotOf = nullptr;
+  if (mRec->GetParam().rec.tpc.extrapolationTracking) {
+    if (mRec->GetProcessingSettings().deterministicGPUReconstruction) {
+      computePointerWithAlignment(mem, mDebugSortedIndex, mNMaxTracks);
+    }
+    computePointerWithAlignment(mem, mExtrapolationCandidatesLeft, 2 * mNMaxTracks);
+    computePointerWithAlignment(mem, mExtrapolationCandidatesRight, 2 * mNMaxTracks);
+    computePointerWithAlignment(mem, mExtrapolationSortTempMem, ExtrapolationSortTempMemSize(mNMaxTracks));
   }
   return mem;
 }

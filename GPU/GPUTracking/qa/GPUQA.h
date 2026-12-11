@@ -64,12 +64,14 @@ class GPUQA
 
 #include "GPUTPCDef.h"
 #include "GPUDataTypesIO.h"
+#include "utils/unique_file.h"
 #include <cstdio>
 #include <cmath>
 #include <vector>
 #include <memory>
 #ifndef GPUCA_RUN2
-#include <gsl/span>
+#include <span>
+#include <string>
 #endif
 
 namespace o2
@@ -98,12 +100,11 @@ struct GPUQAGarbageCollection;
 class GPUQA
 {
  public:
-  GPUQA();
   GPUQA(GPUChainTracking* chain, const GPUSettingsQA* config = nullptr, const GPUParam* param = nullptr);
   ~GPUQA();
 
 #ifndef GPUCA_RUN2
-  using mcLabels_t = gsl::span<const o2::MCCompLabel>;
+  using mcLabels_t = std::span<const o2::MCCompLabel>;
   using mcLabel_t = o2::MCCompLabel;
   using mcLabelI_t = mcLabel_t;
 #else
@@ -143,7 +144,7 @@ class GPUQA
   int32_t loadHistograms(std::vector<TH1F>& i1, std::vector<TH2F>& i2, std::vector<TH1D>& i3, std::vector<TGraphAsymmErrors>& i4, int32_t tasks = -1);
   void* AllocateScratchBuffer(size_t nBytes);
 
-  static constexpr int32_t N_CLS_HIST = 8;
+  static constexpr int32_t N_CLS_HIST = 10;
   static constexpr int32_t N_CLS_TYPE = 3;
 
   static constexpr int32_t MC_LABEL_INVALID = -1e9;
@@ -156,7 +157,7 @@ class GPUQA
   };
 
   struct additionalClusterParameters {
-    int32_t attached, fakeAttached, adjacent, fakeAdjacent;
+    int32_t attached, fakeAttached, adjacent, fakeAdjacent, rejected;
     float pt;
   };
 
@@ -171,7 +172,7 @@ class GPUQA
   void ChangePadTitleSize(TPad* p, float size);
   void DrawHisto(TH1* histo, char* filename, char* options);
   void doPerfFigure(float x, float y, float size);
-  void GetName(char* fname, int32_t k, bool noDash = false);
+  std::string GetName(int32_t k, bool noDash = false);
   template <class T>
   T* GetHist(T*& ee, std::vector<std::unique_ptr<TFile>>& tin, int32_t k, int32_t nNewInput);
 
@@ -254,7 +255,7 @@ class GPUQA
   std::vector<additionalClusterParameters> mClusterParam;
   int32_t mNTotalFakes = 0;
 
-  TH1F* mEff[6][2][2][5]; // eff,clone,fake,all,all-fake - findable - secondaries - y,z,phi,eta,pt - work,result
+  TH1F* mEff[6][2][2][5]; // eff,clone,fake,all,all-fake,all-filled-internal - findable - secondaries - y,z,phi,eta,pt - work,result
   TGraphAsymmErrors* mEffResult[4][2][2][5];
   TCanvas* mCEff[6];
   TPad* mPEff[6][4];
@@ -276,19 +277,21 @@ class GPUQA
                   CL_fake = 1,
                   CL_att_adj = 2,
                   CL_fakeAdj = 3,
-                  CL_tracks = 4,
-                  CL_physics = 5,
-                  CL_prot = 6,
-                  CL_all = 7 };
-  TH1D* mClusters[N_CLS_TYPE * N_CLS_HIST - 1]; // attached, fakeAttached, attach+adjacent, fakeAdjacent, physics, protected, tracks, all / count, rel, integral
+                  CL_adjNoRej = 4,
+                  CL_fakeAdjNoReject = 5,
+                  CL_tracks = 6,
+                  CL_physics = 7,
+                  CL_prot = 8,
+                  CL_all = 9 };
+  TH1D* mClusters[N_CLS_TYPE * N_CLS_HIST - 1]; // attached, fakeAttached, attach+adjacent, fakeAdjacent, adjacent not rejected, fakeAdjacent not rejected, tracks, physics, protected, all / count, rel, integral
   TCanvas* mCClust[N_CLS_TYPE];
   TPad* mPClust[N_CLS_TYPE];
   TLegend* mLClust[N_CLS_TYPE];
 
   struct counts_t {
     int64_t nRejected = 0, nTube = 0, nTube200 = 0, nLoopers = 0, nLowPt = 0, n200MeV = 0, nPhysics = 0, nProt = 0, nUnattached = 0, nTotal = 0, nHighIncl = 0, nAbove400 = 0, nFakeRemove400 = 0, nFullFakeRemove400 = 0, nBelow40 = 0, nFakeProtect40 = 0;
-    int64_t nMergedLooperConnected = 0, nMergedLooperUnconnected = 0, nCorrectlyAttachedNormalized = 0, nCorrectlyAttachedNormalizedNonFake = 0;
-    double nUnaccessible = 0;
+    int64_t nMergedLooperConnected = 0, nMergedLooperUnconnected = 0;
+    double nUnaccessible = 0, nCorrectlyAttachedNormalized = 0, nCorrectlyAttachedNormalizedNonFake = 0;
   } mClusterCounts;
 
   TH1F* mTrackPt;
@@ -363,7 +366,7 @@ class GPUQA
   int32_t mMCTrackMin = -1, mMCTrackMax = -1;
 
   const o2::tpc::ClusterNativeAccess* mClNative = nullptr;
-  FILE* mTextDump = nullptr;
+  unique_file mTextDump;
 };
 
 inline bool GPUQA::SuppressTrack(int32_t iTrack) const { return (mConfig.matchMCLabels.size() && !mGoodTracks[mNEvents][iTrack]); }

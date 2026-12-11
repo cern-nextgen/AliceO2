@@ -21,21 +21,13 @@
 #include "GPUDefParametersWrapper.h"
 #include "GPUCommonRtypes.h"
 
-// Macros for kernel arguments. OpenCL can only pass buffer objects, so pointers
-// are masked as uint64_t and cast back inside the kernel. MSL needs an explicit
-// buffer index on every parameter, but can bind a pointer directly. The index is
-// emitted per argument by o2_gpu_add_kernel; 0, 1 and 2 are taken by gpu_mem,
-// the constant memory and the sector index.
+// Macros for kernel arguments. OpenCL passes uint64_t instead of pointers. MSL needs an explicit buffer index on every parameter idx
 #ifdef __OPENCL__
   #define GPUPtr1(idx, a, b) uint64_t b
   #define GPUPtr2(a, b) ((__generic a) (a) b)
   #define GPUArg1(idx, a, b) a b
-#elif defined(__METAL__)
-  // As for OpenCL, pointers travel as a 64-bit address: a pointer to a derived
-  // class is not a valid kernel argument type in MSL either.
+#elif defined(__METAL__) // As for OpenCL, pointers travel as a 64-bit address
   #define GPUPtr1(idx, a, b) constant uint64_t& b [[buffer(idx)]]
-  // through device and then to generic: the kernel's own buffers are device
-  // memory, but the Thread() entry points take the pointer unannotated
   #define GPUPtr2(a, b) ((a)((device a)(b)))
   #define GPUArg1(idx, a, b) constant a& b [[buffer(idx)]]
 #else
@@ -70,10 +62,23 @@
   #ifdef CADEBUG
     #undef CADEBUG
   #endif
-  #if GPUCA_CADEBUG == 1 && !defined(GPUCA_GPUCODE)
-    #define CADEBUG(...) __VA_ARGS__
-    #define CADEBUG2(cmd, ...) {__VA_ARGS__; cmd;}
-    #define GPUCA_CADEBUG_ENABLED
+  #ifdef CADEBUG2
+    #undef CADEBUG2
+  #endif
+  #ifdef CADEBUG3
+    #undef CADEBUG3
+  #endif
+  #if GPUCA_CADEBUG >= 1 && !defined(GPUCA_GPUCODE)
+    #if GPUCA_CADEBUG >= 2
+      #define CADEBUG(...) if (CADEBUG_CONDITION) {__VA_ARGS__;}
+      #define CADEBUG2(cmd, ...) if (CADEBUG_CONDITION) {__VA_ARGS__; cmd;}
+      #define GPUCA_CADEBUG_ENABLED 2
+    #else
+      #define CADEBUG(...) __VA_ARGS__
+      #define CADEBUG2(cmd, ...) {__VA_ARGS__; cmd;}
+      #define GPUCA_CADEBUG_ENABLED 1
+    #endif
+    #define CADEBUG3(...) __VA_ARGS__
   #endif
   #undef GPUCA_CADEBUG
 #endif
@@ -81,5 +86,6 @@
 #ifndef CADEBUG
   #define CADEBUG(...)
   #define CADEBUG2(cmd, ...) {cmd;}
+  #define CADEBUG3(...)
 #endif
 // clang-format on

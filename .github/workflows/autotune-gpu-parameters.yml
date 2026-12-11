@@ -10,7 +10,14 @@ on:
       dataset:
         description: "Event dataset for the tuner to benchmark against"
         required: false
+        type: choice
         default: "50kHz"
+        options:
+          - 20kHz
+          - 30kHz
+          - 50kHz
+          - single-50kHz
+          - o2-simple
       autotuner_ref:
         description: "git ref of cima22/O2GPU-autotuner to tune with"
         required: false
@@ -39,7 +46,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 1440
     container:
-      image: registry.cern.ch/alisw/slc9-gpu-builder@sha256:55ffe1c2c5fa8449403fc011e425ee983fe34ebc79799e7ab9f44eeab8aee7fc
+      image: ${{ matrix.image }}
       options: --cap-add=SYS_PTRACE --cap-add=PERFMON
     concurrency:
       group: gpu-runner-${{ matrix.runner }}
@@ -51,46 +58,40 @@ jobs:
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
-            csv_arch_column: HOPPER
-            param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: nvidia-rtx6000
             runner: cern-nextgen-rtx6000
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
-            csv_arch_column: BLACKWELL
-            param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
-            csv_arch_column: ADA
-            param_file: defaultParamsNVIDIA.h
             tuner_backend: nvidia
           - name: amd-mi300x
             runner: cern-nextgen-mi300x
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:c1a597fd5a6c1072c75645c350273737839792c7b8107107d75b9ed82255426f
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx942
-            csv_arch_column: MI300
-            param_file: defaultParamsAMD.h
             tuner_backend: amd
           - name: amd-w7900
             runner: cern-nextgen-w7900
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:d2292176ae938a3cb1297c14ea95da2363946a799041b59c02553375dbab85d6
             cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx1100
-            csv_arch_column: RDNA
-            param_file: defaultParamsAMD.h
             tuner_backend: amd
     env:
       WORK_DIR: /cvmfs/alice.cern.ch
-      ALIBUILD_ARCH_PREFIX: el9-x86_64/Packages
-      MODULEPATH: /cvmfs/alice.cern.ch/etc/toolchain/modulefiles/el9-x86_64:/cvmfs/alice.cern.ch/el9-x86_64/Modules/modulefiles
-      MODULES: Vc/1.4.5-23 fmt/11.1.2-25 ms_gsl/4.2.1-16 TBB/v2022.3.0-15 ROOT/v6-36-10-alice4-5
+      ALIBUILD_ARCH_PREFIX: el10-x86_64/Packages
+      MODULEPATH: /cvmfs/alice.cern.ch/etc/toolchain/modulefiles/el10-x86_64:/cvmfs/alice.cern.ch/el10-x86_64/Modules/modulefiles
+      MODULES: Vc/1.4.5-3 fmt/11.1.2-3 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-10-alice4-9
       ARTIFACT_DIR: /scratch/artifacts
       ALICE_SOURCE_DIR: /scratch/alice
       STANDALONE_DIR: /scratch/standalone
       AUTOTUNER_DIR: /scratch/O2GPU-autotuner
       TUNER_WORKDIR: /scratch/standalone
       TUNER_DATASET: ${{ inputs.dataset }}
-      TUNER_PARAMETER_FILE: /scratch/artifacts/seeded_params.h
 
     name: ${{ matrix.name }}
     steps:
@@ -108,8 +109,9 @@ jobs:
       - name: Download Files
         run: |
           mkdir -p ${STANDALONE_DIR}/events
-          curl -fL --retry 3 -o ${STANDALONE_DIR}/events/50kHz.tar.xz https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75/events/50kHz.tar.xz
-          tar -xf ${STANDALONE_DIR}/events/50kHz.tar.xz -C ${STANDALONE_DIR}/events
+          curl -fL --retry 3 -o ${STANDALONE_DIR}/events/${TUNER_DATASET}.tar.xz https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75/events/${TUNER_DATASET}.tar.xz
+          tar -xf ${STANDALONE_DIR}/events/${TUNER_DATASET}.tar.xz -C ${STANDALONE_DIR}/events
+          rm ${STANDALONE_DIR}/events/${TUNER_DATASET}.tar.xz
 
       - name: Build Non-Deterministic
         run: |
@@ -119,28 +121,13 @@ jobs:
           cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/
           cmake --build ${STANDALONE_DIR}/build --target install -j 8
 
-      - name: Seed tuner baseline from GPUParameters.csv
-        run: |
-          python3 ${ALICE_SOURCE_DIR}/.github/scripts/header_csv_converter.py \
-            --from ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv \
-            --to ${TUNER_PARAMETER_FILE} \
-            --arch ${{ matrix.csv_arch_column }}
-
       - name: Install O2GPU-autotuner
         run: |
           git clone --depth 1 --branch ${{ inputs.autotuner_ref }} https://github.com/cima22/O2GPU-autotuner.git ${AUTOTUNER_DIR}
           pip install -e ${AUTOTUNER_DIR}
 
-      - name: Install Nsight Systems CLI
-        if: ${{ matrix.tuner_backend == 'nvidia' }}
-        run: |
-          dnf config-manager --add-repo "https://developer.download.nvidia.com/devtools/repos/rhel$(source /etc/os-release; echo ${VERSION_ID%%.*})/$(rpm --eval '%{_arch}' | sed s/aarch/arm/)/"
-          dnf install --nogpgcheck -y nsight-systems-cli-2026.5.1
-
       - name: Run autotuner
         run: |
-          source /etc/profile.d/modules.sh
-          module load ${MODULES}
           if [ "${{ inputs.step }}" = "all" ]; then
             TUNE_SPACE_DIR=${AUTOTUNER_DIR}/O2GPU_autotuner/tune_spaces
           else
@@ -149,13 +136,13 @@ jobs:
             cp ${AUTOTUNER_DIR}/O2GPU_autotuner/tune_spaces/${{ inputs.step }}.yaml ${TUNE_SPACE_DIR}/
           fi
           env -u PYTHONHOME -u PYTHONPATH TUNE_SPACE_DIR=${TUNE_SPACE_DIR} \
-            o2gpu-tune --time-budget ${{ inputs.time_budget }} --backend ${{ matrix.tuner_backend }} --output ${ARTIFACT_DIR}
+            o2gpu-tune --time-budget ${{ inputs.time_budget }} --backend ${{ matrix.tuner_backend }} --output ${ARTIFACT_DIR} \
+            --env-setup "source /etc/profile.d/modules.sh; module load ${MODULES}"
 
       - name: Analyze results
         run: |
-          source /etc/profile.d/modules.sh
-          module load ${MODULES}
           env -u PYTHONHOME -u PYTHONPATH o2gpu-analyze ${ARTIFACT_DIR} > ${ARTIFACT_DIR}/analyze_report.txt
+          test -f ${ARTIFACT_DIR}/optimized_params.csv
           echo "## ${{ matrix.name }} tuning result" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           sed -n '/========== TIMING RESULTS ==========/,$p' ${ARTIFACT_DIR}/analyze_report.txt >> $GITHUB_STEP_SUMMARY
@@ -167,7 +154,8 @@ jobs:
           name: ${{ matrix.name }}-tuning-artifact
           path: |
             ${{ env.ARTIFACT_DIR }}/optimized.h
-            ${{ env.ARTIFACT_DIR }}/seeded_params.h
+            ${{ env.ARTIFACT_DIR }}/optimized_params.csv
+            ${{ env.ARTIFACT_DIR }}/baseParams.h
 
   merge-results:
     needs: autotune
@@ -179,7 +167,7 @@ jobs:
         with:
           ref: ${{ inputs.o2_ref != '' && inputs.o2_ref || github.ref }}
 
-      - name: Download all per-GPU optimized headers
+      - name: Download all per-GPU tuning results
         uses: actions/download-artifact@v7
         with:
           pattern: "*-tuning-artifact"
@@ -187,17 +175,9 @@ jobs:
 
       - name: Merge all architectures into one GPUParameters.csv
         run: |
-          CSV=GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv
-          declare -A ARCH=( [nvidia-h100]=HOPPER [nvidia-rtx6000]=BLACKWELL [nvidia-l40s]=ADA [amd-mi300x]=MI300 [amd-w7900]=RDNA )
-          for dir in artifacts/*-tuning-artifact; do
-            name=$(basename "$dir" -tuning-artifact)
-            arch=${ARCH[$name]}
-            if [ -z "$arch" ] || [ ! -f "$dir/optimized.h" ]; then
-              echo "::warning::Skipping $name (no artifact or unknown architecture mapping)"
-              continue
-            fi
-            python3 .github/scripts/header_csv_converter.py --from "$dir/optimized.h" --to "$CSV" --arch "$arch"
-          done
+          python3 .github/scripts/merge_gpu_parameters.py \
+            GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv \
+            $(find artifacts -name optimized_params.csv)
 
       - name: Upload GPUParameters.csv
         uses: actions/upload-artifact@v7

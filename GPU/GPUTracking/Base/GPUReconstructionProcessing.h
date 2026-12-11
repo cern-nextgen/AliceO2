@@ -20,6 +20,14 @@
 #include "utils/timer.h"
 #include <functional>
 #include <atomic>
+#include <algorithm>
+#include <cstddef>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <vector>
 
 namespace Ort
 {
@@ -31,9 +39,7 @@ namespace o2::gpu
 
 struct GPUDefParameters;
 
-namespace gpu_reconstruction_kernels // TODO: Get rid of this namespace
-{
-struct deviceEvent {
+struct GPUReconstruction::deviceEvent {
   constexpr deviceEvent() = default;
   constexpr deviceEvent(std::nullptr_t p) : v(nullptr) {};
   template <class T>
@@ -57,22 +63,15 @@ struct deviceEvent {
   void* v = nullptr; // We use only pointers anyway, and since cl_event and cudaEvent_t and hipEvent_t are actually pointers, we can cast them to deviceEvent (void*) this way.
 };
 
-class threadContext
-{
- public:
+struct GPUReconstruction::threadContext {
   threadContext();
   virtual ~threadContext();
 };
-
-} // namespace gpu_reconstruction_kernels
 
 class GPUReconstructionProcessing : public GPUReconstruction
 {
  public:
   ~GPUReconstructionProcessing() override;
-
-  using deviceEvent = gpu_reconstruction_kernels::deviceEvent;
-  using threadContext = gpu_reconstruction_kernels::threadContext;
 
   struct RecoStepTimerMeta {
     HighResTimer timerToGPU;
@@ -135,7 +134,7 @@ class GPUReconstructionProcessing : public GPUReconstruction
   template <class T, int32_t I = 0, typename... Args>
   struct krnlSetupArgs : public kernelInterfaceArguments<T, I> {
     const krnlSetupTime s;
-    std::tuple<typename std::conditional<(sizeof(Args) > sizeof(void*)), const Args&, const Args>::type...> v;
+    std::tuple<std::conditional_t<(sizeof(Args) > sizeof(void*)), const Args&, const Args>...> v;
   };
 
   template <class T, class S>
@@ -209,6 +208,7 @@ class GPUReconstructionProcessing : public GPUReconstruction
   template <class T, int32_t J = -1>
   HighResTimer& getTimer(const char* name, int32_t num = -1);
 
+  std::unique_ptr<GPUDefParameters> mParCPUOwner, mParDeviceOwner;
   GPUDefParameters* mParCPU = nullptr;
   GPUDefParameters* mParDevice = nullptr;
 
@@ -217,13 +217,13 @@ class GPUReconstructionProcessing : public GPUReconstruction
   timerMeta* getTimerById(uint32_t id, bool increment = true);
   timerMeta* insertTimer(uint32_t id, std::string&& name, int32_t J, int32_t num, int32_t type, RecoStep step);
 
-  static std::atomic_flag mTimerFlag;
+  static inline std::atomic_flag mTimerFlag;
 };
 
 template <class T>
 inline void GPUReconstructionProcessing::AddGPUEvents(T*& events)
 {
-  mEvents.emplace_back(std::vector<deviceEvent>(sizeof(T) / sizeof(deviceEvent)));
+  mEvents.emplace_back(sizeof(T) / sizeof(deviceEvent));
   events = (T*)mEvents.back().data();
 }
 

@@ -15,12 +15,16 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
-#include <algorithm>
 #include <iomanip>
-#include <numeric>
+#include <format>
+#include <ostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
 #include "GPUTPCTracker.h"
 #include "GPUTPCTrackParam.h"
 #include "GPUTPCGMMerger.h"
+#include "GPUTPCGMMergerRebuildInternal.h"
 #include "GPUO2DataTypes.h"
 #include "GPUCommonMath.h"
 #include "GPUTPCTrackParam.h"
@@ -47,11 +51,13 @@ void GPUTPCGMMerger::DumpSectorTracks(std::ostream& out) const
   out << std::setprecision(6);
   out << "\nTPC Merger Sector Tracks\n";
   for (int32_t iSector = 0; iSector < NSECTORS; iSector++) {
-    out << "Sector Track Info Sector " << iSector << " Index " << (mSectorTrackInfoIndex[iSector + 1] - mSectorTrackInfoIndex[iSector]) << " / " << (mSectorTrackInfoIndex[NSECTORS + iSector + 1] - mSectorTrackInfoIndex[NSECTORS + iSector]) << "\n";
     for (int32_t iGlobal = 0; iGlobal < 2; iGlobal++) {
       out << "  Track type " << iGlobal << "\n";
-      for (int32_t j = mSectorTrackInfoIndex[iSector + NSECTORS * iGlobal]; j < mSectorTrackInfoIndex[iSector + NSECTORS * iGlobal + 1]; j++) {
+      for (uint32_t j = iGlobal ? mMemory->nUnpackedTracks : 0; j < (iGlobal ? mMemory->nUnpackedTracks + mMemory->nUnpackedTracksGlobal : mMemory->nUnpackedTracks); j++) {
         const auto& trk = mSectorTrackInfos[j];
+        if (trk.Sector() != iSector) {
+          continue;
+        }
         out << "    Track " << j << ": LocalId " << (iGlobal ? (trk.LocalTrackId() >> 24) : -1) << "/" << (iGlobal ? (trk.LocalTrackId() & 0xFFFFFF) : -1) << " NCl " << trk.NClusters() << " X " << trk.X() << " offsetz " << trk.TOffset() << " A " << trk.Alpha() << " Y " << trk.Y() << " Z " << trk.Z() << " SinPhi " << trk.SinPhi() << " CosPhi " << trk.CosPhi() << " SecPhi " << trk.SecPhi() << " Tgl " << trk.DzDs() << " QPt " << trk.QPt() << "\n";
       }
     }
@@ -70,31 +76,32 @@ void GPUTPCGMMerger::DumpMergeRanges(std::ostream& out, uint8_t mergeMode) const
     const int32_t nTrk = *mRec->GetConstantMem().tpcTrackers[jSector].NTracks();
     const gputpcgmmergertypes::GPUTPCGMBorderRange* range1 = BorderRange(i);
     const gputpcgmmergertypes::GPUTPCGMBorderRange* range2 = BorderRange(jSector) + nTrk;
-    out << "\nBorder Tracks : i " << i << " mergeMode " << (uint32_t)mergeMode << "\n";
-    for (int32_t k = 0; k < n1; k++) {
-      out << "  " << k << ": t " << b1[k].TrackID() << " ncl " << b1[k].NClusters() << " row " << ((mergeMode & mergeModes::mergeAcrossCE) ? b1[k].Row() : -1) << " par " << b1[k].Par()[0] << " " << b1[k].Par()[1] << " " << b1[k].Par()[2] << " " << b1[k].Par()[3] << " " << b1[k].Par()[4]
-          << " offset " << b1[k].ZOffsetLinear() << " cov " << b1[k].Cov()[0] << " " << b1[k].Cov()[1] << " " << b1[k].Cov()[2] << " " << b1[k].Cov()[3] << " " << b1[k].Cov()[4] << " covd " << b1[k].CovD()[0] << " " << b1[k].CovD()[1] << "\n";
-    }
-    if (i != jSector) {
-      for (int32_t k = 0; k < n2; k++) {
-        out << "  " << k << ": t " << b2[k].TrackID() << " ncl " << b2[k].NClusters() << " row " << ((mergeMode & mergeModes::mergeAcrossCE) ? b2[k].Row() : -1) << " par " << b2[k].Par()[0] << " " << b2[k].Par()[1] << " " << b2[k].Par()[2] << " " << b2[k].Par()[3] << " " << b2[k].Par()[4]
-            << " offset " << b2[k].ZOffsetLinear() << " cov " << b2[k].Cov()[0] << " " << b2[k].Cov()[1] << " " << b2[k].Cov()[2] << " " << b2[k].Cov()[3] << " " << b2[k].Cov()[4] << " covd " << b2[k].CovD()[0] << " " << b2[k].CovD()[1] << "\n";
+    auto dumpBorderTracks = [&](const GPUTPCGMBorderTrack* b, int32_t nb) {
+      for (int32_t k = 0; k < nb; k++) {
+        out << "  " << k << ": t " << b[k].TrackID() << " ncl " << b[k].NClusters() << " row " << ((mergeMode & mergeModes::mergeAcrossCE) ? b[k].Row() : -1) << " par " << b[k].Par()[0] << " " << b[k].Par()[1] << " " << b[k].Par()[2] << " " << b[k].Par()[3] << " " << b[k].Par()[4]
+            << " offset " << b[k].ZOffsetLinear() << " cov " << b[k].Cov()[0] << " " << b[k].Cov()[1] << " " << b[k].Cov()[2] << " " << b[k].Cov()[3] << " " << b[k].Cov()[4] << " covd " << b[k].CovD()[0] << " " << b[k].CovD()[1] << "\n";
       }
+    };
+    auto dumpRanges = [&](const gputpcgmmergertypes::GPUTPCGMBorderRange* r, int32_t nr) {
+      for (int32_t k = 0; k < nr; k++) {
+        out << "  " << k << ": " << r[k].fId << " " << r[k].fMin << " " << r[k].fMax << "\n";
+      }
+    };
+    out << "\nBorder Tracks : i " << i << " mergeMode " << (uint32_t)mergeMode << "\n";
+    dumpBorderTracks(b1, n1);
+    if (i != jSector) {
+      dumpBorderTracks(b2, n2);
     }
     out << "\nBorder Range : i " << i << " mergeMode " << (uint32_t)mergeMode << "\n";
-    for (int32_t k = 0; k < n1; k++) {
-      out << "  " << k << ": " << range1[k].fId << " " << range1[k].fMin << " " << range1[k].fMax << "\n";
-    }
-    for (int32_t k = 0; k < n2; k++) {
-      out << "  " << k << ": " << range2[k].fId << " " << range2[k].fMin << " " << range2[k].fMax << "\n";
-    }
+    dumpRanges(range1, n1);
+    dumpRanges(range2, n2);
   }
 }
 
 void GPUTPCGMMerger::DumpTrackLinks(std::ostream& out, bool output, const char* type) const
 {
   out << "\nTPC Merger Links " << type << "\n";
-  const int32_t n = output ? mMemory->nMergedTracks : SectorTrackInfoLocalTotal();
+  const int32_t n = output ? mMemory->nMergedTracks : mMemory->nUnpackedTracks;
   for (int32_t i = 0; i < n; i++) {
     if (mTrackLinks[i] != -1) {
       out << "  " << i << ": " << mTrackLinks[i] << "\n";
@@ -107,8 +114,11 @@ void GPUTPCGMMerger::DumpMergedWithinSectors(std::ostream& out) const
   DumpTrackLinks(out, false, "within Sectors");
   out << "\nTPC Merger Merge Within Sectors\n";
   for (int32_t iSector = 0; iSector < NSECTORS; iSector++) {
-    for (int32_t j = mSectorTrackInfoIndex[iSector]; j < mSectorTrackInfoIndex[iSector + 1]; j++) {
+    for (uint32_t j = 0; j < mMemory->nUnpackedTracks; j++) {
       const auto& trk = mSectorTrackInfos[j];
+      if (trk.Sector() != iSector) {
+        continue;
+      }
       if (trk.NextSegmentNeighbour() >= 0 || trk.PrevSegmentNeighbour() >= 0) {
         out << "  Track " << j << ": Neighbour " << trk.PrevSegmentNeighbour() << " / " << trk.NextSegmentNeighbour() << "\n";
       }
@@ -121,8 +131,11 @@ void GPUTPCGMMerger::DumpMergedBetweenSectors(std::ostream& out) const
   DumpTrackLinks(out, false, "between Sectors");
   out << "\nTPC Merger Merge Between Sectors\n";
   for (int32_t iSector = 0; iSector < NSECTORS; iSector++) {
-    for (int32_t j = mSectorTrackInfoIndex[iSector]; j < mSectorTrackInfoIndex[iSector + 1]; j++) {
+    for (uint32_t j = 0; j < mMemory->nUnpackedTracks; j++) {
       const auto& trk = mSectorTrackInfos[j];
+      if (trk.Sector() != iSector) {
+        continue;
+      }
       if (trk.NextNeighbour() >= 0 || trk.PrevNeighbour() >= 0) {
         out << "  Track " << j << ": Neighbour " << trk.PrevNeighbour() << " / " << trk.NextNeighbour() << "\n";
       }
@@ -149,6 +162,15 @@ void GPUTPCGMMerger::DumpTrackParam(std::ostream& out) const
     out << "  Track " << i << ": Loop " << trk.Looper() << " Alpha " << trk.GetAlpha() << " X " << p.GetX() << " offset " << p.GetTOffset() << " Y " << p.GetY() << " Z " << p.GetZ() << " SPhi " << p.GetSinPhi() << " Tgl " << p.GetDzDs() << " QPt " << p.GetQPt() << " NCl " << trk.NClusters() << "\n";
   }
   out << std::setprecision(ss);
+}
+
+void GPUTPCGMMerger::DumpRebuiltTracks(std::ostream& out) const
+{
+  out << "\nTPC Merger Rebuilt Tracks\n";
+  out << "  Cluster Attachment\n";
+  DumpTrackClusters(out, false, true);
+  out << "  Track Params\n";
+  DumpTrackParam(out);
 }
 
 void GPUTPCGMMerger::DumpMergeCE(std::ostream& out) const
@@ -193,22 +215,22 @@ void GPUTPCGMMerger::DumpFitPrepare(std::ostream& out) const
   out << "  Track Clusters";
   DumpTrackClusters(out);
   uint32_t j = 0;
-  for (uint32_t i = 0; i < mNMaxClusters; i++) {
+  for (uint32_t i = 0; i < mNClusters; i++) {
     if ((mClusterAttachment[i] & attachFlagMask) != 0) {
       if (j++ % 10 == 0) {
         out << "\n    Cluster attachment ";
       }
-      out << i << ": " << (mClusterAttachment[i] & attachTrackMask) << " / " << (mClusterAttachment[i] & attachFlagMask) << " - ";
+      out << i << ": " << getAttachedTrackId(mClusterAttachment[i]) << " / " << (mClusterAttachment[i] & attachFlagMask) << " - ";
     }
   }
   out << "\n";
 }
 
-void GPUTPCGMMerger::DumpRefit(std::ostream& out) const
+void GPUTPCGMMerger::DumpRefit(std::ostream& out, const char* title) const
 {
   std::streamsize ss = out.precision();
   out << std::setprecision(6);
-  out << "\nTPC Merger Refit\n";
+  out << std::format("\n{}\n", title);
   for (uint32_t i = 0; i < mMemory->nMergedTracks; i++) {
     const auto& trk = mMergedTracks[i];
     if (trk.NClusters() == 0) {
@@ -242,15 +264,71 @@ void GPUTPCGMMerger::DumpFinal(std::ostream& out) const
   out << "Track Clusters\n";
   DumpTrackClusters(out, true);
   uint32_t j = 0;
-  for (uint32_t i = 0; i < mNMaxClusters; i++) {
+  for (uint32_t i = 0; i < mNClusters; i++) {
     if ((mClusterAttachment[i] & attachFlagMask) != 0) {
-      if (++j % 10 == 0) {
+      if (j % 10 == 0) {
         out << "    Cluster attachment ";
       }
-      out << i << ": " << (mClusterAttachment[i] & attachTrackMask) << " / " << (mClusterAttachment[i] & attachFlagMask) << " - ";
-      if (j % 10 == 0) {
+      out << i << ": " << getAttachedTrackId(mClusterAttachment[i]) << " / " << (mClusterAttachment[i] & attachFlagMask) << " - ";
+      if (++j % 10 == 0) {
         out << "\n";
       }
+    }
+  }
+  out << "\n";
+}
+
+void GPUTPCGMMerger::DumpFinalO2(std::ostream& out, const char* title) const
+{
+  out << std::format("\n{}: {}\n", title, mMemory->nO2Tracks);
+  for (uint32_t i = 0; i < mMemory->nO2Tracks; i++) {
+    const auto& trk = mOutputTracksTPCO2[i];
+    auto dumpValues = [&](const auto* v, int32_t n) {
+      for (int32_t j = 0; j < n; j++) {
+        out << " " << v[j];
+      }
+    };
+    out << "Track " << i << ": X " << trk.getX() << " Alpha " << trk.getAlpha() << " Par";
+    dumpValues(trk.getParams(), 5);
+    out << " Cov";
+    dumpValues(trk.getCov().data(), 15);
+    const auto& outer = trk.getOuterParam();
+    out << " - Outer X " << outer.getX() << " Alpha " << outer.getAlpha() << " Par";
+    dumpValues(outer.getParams(), 5);
+    out << " - Time0 " << trk.getTime0() << " DeltaTBwd " << trk.getDeltaTBwd() << " DeltaTFwd " << trk.getDeltaTFwd() << " Chi2 " << trk.getChi2() << " Flags " << trk.getFlags() << " dEdx " << trk.getdEdx().dEdxTotTPC << " " << trk.getdEdx().dEdxMaxTPC << " - " << trk.getNClusters() << " Clusters:";
+    for (int32_t j = 0; j < trk.getNClusters(); j++) {
+      uint8_t sector, row;
+      uint32_t cl;
+      trk.getClusterReference(mOutputClusRefsTPCO2, j, sector, row, cl);
+      out << " " << (int32_t)sector << "/" << (int32_t)row << "/" << cl;
+    }
+    out << "\n";
+  }
+}
+
+void GPUTPCGMMerger::DumpInterpolatedHits(std::ostream& out) const
+{
+  out << "\nTPC Merger Interpolated Hits\n";
+  for (uint32_t i = 0; i < mMemory->nMergedTracks; i++) {
+    const auto& trk = mMergedTracks[i];
+    if (trk.OK() && trk.GetParam().GetNDF() >= 0 && trk.NClusters()) {
+      out << "Track " << i << ":";
+      for (uint32_t j = mTrackRebuildHelperRowInfo[i].firstRow, jLast = mTrackRebuildHelperRowInfo[i].lastRow; j <= jLast; j++) {
+        auto* candidates = ClusterCandidates(i, j);
+        if (!candidates[0].isEmpty()) {
+          out << "  Row " << j << " (weight " << TrackRebuildHelperRow(i, j).getWeight() << "): ";
+          if (TrackRebuildHelperRow(i, j).getBest()) {
+            out << "  Best " << TrackRebuildHelperRow(i, j).getBest() << " - ";
+          }
+          for (uint32_t k = 0; k < Param().rec.tpc.rebuildTrackInFitClusterCandidates; k++) {
+            if (!candidates[k].isEmpty()) {
+              out << k << ": id " << (candidates[k].hasCluster() ? CandidateClusterId(candidates[k], j) + 2 : candidates[k].getValue()) << " err " << (float)candidates[k].error << " - ";
+            }
+          }
+          out << ";  ";
+        }
+      }
+      out << "\n";
     }
   }
   out << "\n";
@@ -318,7 +396,6 @@ void GPUTPCGMMerger::DebugRefitMergedTrack(const GPUTPCGMMergedTrack& track) con
     GPUTPCGMPropagator prop;
     prop.SetMaterialTPC();
     prop.SetPolynomialField(&Param().polynomialField);
-    prop.SetMaxSinPhi(constants::MAX_SIN_PHI);
     prop.SetPropagateBzOnly(false);
     prop.SetMatLUT(Param().rec.useMatLUT ? GetConstantMem()->calibObjects.matLUT : nullptr);
     prop.SetTrack(&trk.Param(), trk.GetAlpha());
@@ -341,10 +418,10 @@ std::vector<uint32_t> GPUTPCGMMerger::StreamerOccupancyBin(int32_t iSector, int3
   static int32_t size = getenv("O2_DEBUG_STREAMER_OCCUPANCY_NBINS") ? atoi(getenv("O2_DEBUG_STREAMER_OCCUPANCY_NBINS")) : Param().rec.tpc.occupancyMapTimeBinsAverage;
   std::vector<uint32_t> retVal(1 + 2 * size);
 #ifdef DEBUG_STREAMER
-  const int32_t bin = CAMath::Max(0.f, time / Param().rec.tpc.occupancyMapTimeBins);
-  for (int32_t i = 0; i < 1 + 2 * size; i++) {
+  const int32_t bin = Param().rec.tpc.occupancyMapTimeBins ? CAMath::Max(0.f, time / Param().rec.tpc.occupancyMapTimeBins) : 0;
+  for (int32_t i = 0; Param().rec.tpc.occupancyMapTimeBins && Param().occupancy.map && i < 1 + 2 * size; i++) {
     const int32_t mybin = bin + i - size;
-    retVal[i] = (mybin >= 0 && mybin < (int32_t)GPUTPCClusterOccupancyMapBin::getNBins(Param())) ? Param().occupancyMap[mybin] : 0;
+    retVal[i] = (mybin >= 0 && mybin < (int32_t)GPUTPCClusterOccupancyMapBin::getNBins(Param())) ? Param().occupancy.map[mybin] : 0;
   }
 #endif
   return retVal;
@@ -369,7 +446,7 @@ void GPUTPCGMMerger::DebugStreamerUpdate(int32_t iTrk, int32_t ihit, float xx, f
   int32_t iRow = cluster.row;
   float unscaledMult = (time >= 0.f ? Param().GetUnscaledMult(time) / GPUTPCGeometry::Row2X(iRow) : 0.f);
   const float clAlpha = Param().Alpha(cluster.sector);
-  uint32_t occupancyTotal = Param().occupancyTotal;
+  uint32_t occupancyTotal = Param().occupancy.total;
   o2::utils::DebugStreamer::instance()->getStreamer("debug_update_track", "UPDATE") << o2::utils::DebugStreamer::instance()->getUniqueTreeName("tree_update_track").data()
                                                                                     << "iTrk=" << iTrk
                                                                                     << "ihit=" << ihit

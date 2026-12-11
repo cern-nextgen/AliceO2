@@ -37,8 +37,6 @@ bool fullscreen = TRUE; // Fullscreen Flag Set To Fullscreen Mode By Default
 
 POINT mouseCursorPos;
 
-volatile int32_t mouseReset = false;
-
 void KillGLWindow() // Properly Kill The Window
 {
   if (fullscreen) // Are We In Fullscreen Mode?
@@ -219,6 +217,12 @@ BOOL CreateGLWindow(char* title, int32_t width, int32_t height, int32_t bits, bo
 
 int32_t GetKey(int32_t key)
 {
+  if (key == VK_BACK) {
+    return (GPUDisplayFrontendKeyVars::KEY_BACKSPACE);
+  }
+  if (key == VK_DELETE) {
+    return (GPUDisplayFrontendKeyVars::KEY_DELETE);
+  }
   if (key == 107 || key == 187) {
     return ('+');
   }
@@ -257,17 +261,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       PostQuitMessage(0);
       return 0;
 
-    case WM_KEYDOWN: // Is A Key Being Held Down?
-      wParam = GetKey(wParam);
-      mKeys[wParam] = TRUE;
-      mKeysShift[wParam] = mKeys[KEY_SHIFT];
+    case WM_KEYDOWN:                                                   // Is A Key Being Held Down?
+      wParam = ((lParam >> 16) & 0xFF) == 0x29 ? '^' : GetKey(wParam); // Scan code of the key left of 1: console key, independent of the layout
+      keyPressed(wParam, wParam);
       HandleKey(wParam);
       return 0;
 
     case WM_KEYUP:
-      wParam = GetKey(wParam);
-      mKeysShift[wParam] = false;
-      mKeys[wParam] = false;
+      wParam = ((lParam >> 16) & 0xFF) == 0x29 ? '^' : GetKey(wParam);
+      keyReleased(wParam, wParam);
       GPUInfo("Key: %d", wParam);
       return 0;
 
@@ -297,12 +299,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       mMouseDnR = false;
       return 0;
 
+    case WM_MBUTTONDOWN:
+      mMouseDnX = GET_X_LPARAM(lParam);
+      mMouseDnY = GET_Y_LPARAM(lParam);
+      mMouseDnM = true;
+      GetCursorPos(&mouseCursorPos);
+      return 0;
+
+    case WM_MBUTTONUP:
+      mMouseDnM = false;
+      return 0;
+
     case WM_MOUSEMOVE:
-      if (mouseReset) {
-        mMouseDnX = GET_X_LPARAM(lParam);
-        mMouseDnY = GET_Y_LPARAM(lParam);
-        mouseReset = 0;
-      }
       mMouseMvX = GET_X_LPARAM(lParam);
       mMouseMvY = GET_Y_LPARAM(lParam);
       return 0;
@@ -352,12 +360,11 @@ int32_t GPUDisplayFrontendWindows::FrontendMain()
         DispatchMessage(&msg);  // Dispatch The Message
       }
     } else {
-      if (active) // Program Active?
-      {
-        if (mKeys[VK_ESCAPE]) {
-          done = TRUE;
-        } else {
-          DrawGLScene();    // Draw The Scene
+      if (getDisplayControl() == 2) { // Quit key / StopDisplay
+        done = TRUE;
+      } else {
+        HandleUpdatesAndDrawGLScene(!active); // Only draw if the program is active
+        if (active) {
           SwapBuffers(hDC); // Swap Buffers (Double Buffering)
           waitForFPSLimit();
         }
@@ -371,7 +378,6 @@ int32_t GPUDisplayFrontendWindows::FrontendMain()
   return (0);
 }
 
-void OpenGLPrint(const char* s, float x, float y, float r, float g, float b, float a, bool fromBotton) {}
 void SwitchFullscreen(bool set) {}
 void ToggleMaximized(bool set) {}
 void SetVSync(bool enable) {}

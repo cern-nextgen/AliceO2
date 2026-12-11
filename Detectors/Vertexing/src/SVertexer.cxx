@@ -47,6 +47,24 @@ void SVertexer::process(const o2::globaltracking::RecoContainer& recoData, o2::f
   mPVertices = recoData.getPrimaryVertices();
   buildT2V(recoData); // build track->vertex refs from vertex->track (if other workflow will need this, consider producing a message in the VertexTrackMatcher)
   int ntrP = mTracksPool[POS].size(), ntrN = mTracksPool[NEG].size();
+  mV0Rejections.clear();
+#ifdef _FILL_SV_POOL_REJECTIONS_
+  for (auto& m : mV0RejectionsTmp) {
+    m.clear();
+  }
+  for (int pn = 0; pn < 2; pn++) { // MC labels of pool tracks and PVs, needed to record the V0 pairs rejection
+    mPoolMCLabels[pn].clear();
+    if (mUseMC) {
+      mPoolMCLabels[pn].reserve(mTracksPool[pn].size());
+      for (const auto& t : mTracksPool[pn]) {
+        mPoolMCLabels[pn].push_back(recoData.getTrackMCLabel(t.gid));
+      }
+    }
+  }
+  if (mUseMC) {
+    mPVMCLabels = recoData.getPrimaryVertexMCLabels();
+  }
+#endif
   if (mStrTracker) {
     mStrTracker->loadData(recoData);
     mStrTracker->prepareITStracks();
@@ -79,6 +97,14 @@ void SVertexer::process(const o2::globaltracking::RecoContainer& recoData, o2::f
       checkV0(seedP, seedN, itp, itn, iThread);
     }
   }
+#ifdef _FILL_SV_POOL_REJECTIONS_
+  for (auto& m : mV0RejectionsTmp) { // merge per-thread maps (same GID pair can be checked more than once, e.g. for TPC clones of different vertices)
+    for (const auto& [key, rej] : m) {
+      mV0Rejections[key] |= rej;
+    }
+    m.clear();
+  }
+#endif
 
   produceOutput(pc);
 }
@@ -346,6 +372,7 @@ void SVertexer::setupThreads()
   mCascadesTmp.resize(mNThreads);
   m3bodyTmp.resize(mNThreads);
   mV0sIdxTmp.resize(mNThreads);
+  mV0RejectionsTmp.resize(mNThreads);
   mCascadesIdxTmp.resize(mNThreads);
   m3bodyIdxTmp.resize(mNThreads);
   mFitterV0.resize(mNThreads);
@@ -416,9 +443,10 @@ void SVertexer::setupThreads()
 }
 
 //__________________________________________________________________
-bool SVertexer::acceptTrack(const GIndex gid, const o2::track::TrackParCov& trc) const
+bool SVertexer::acceptTrack(const GIndex gid, const o2::track::TrackParCov& trc, PoolRejection& reason) const
 {
   if (gid.isPVContributor() && mSVParams->maxPVContributors < 1) {
+    reason = RejPVContributor;
     return false;
   }
 
@@ -440,6 +468,7 @@ bool SVertexer::acceptTrack(const GIndex gid, const o2::track::TrackParCov& trc)
       }
     }
     if (std::abs(dca[0]) < mSVParams->minDCAToPV) {
+      reason = RejMinDCAToPV;
       return false;
     }
   }
@@ -455,6 +484,7 @@ void SVertexer::buildT2V(const o2::globaltracking::RecoContainer& recoData) // a
   bool isTPCloaded = recoData.isTrackSourceLoaded(GIndex::TPC);
   bool isITSloaded = recoData.isTrackSourceLoaded(GIndex::ITS);
   bool isITSTPCloaded = recoData.isTrackSourceLoaded(GIndex::ITSTPC);
+  mTPCClusterIdxStruct = nullptr;
   if (isTPCloaded && !mSVParams->mExcludeTPCtracks) {
     mTPCTracksArray = recoData.getTPCTracks();
     mTPCTrackClusIdx = recoData.getTPCTracksClusterRefs();
@@ -462,10 +492,14 @@ void SVertexer::buildT2V(const o2::globaltracking::RecoContainer& recoData) // a
     mTPCRefitterShMap = recoData.clusterShMapTPC;
     mTPCRefitterOccMap = mRecoCont->occupancyMapTPC;
     mTPCRefitter = std::make_unique<o2::gpu::GPUO2InterfaceRefit>(mTPCClusterIdxStruct, mTPCCorrMaps, o2::base::Propagator::Instance()->getNominalBz(), mTPCTrackClusIdx.data(), 0, mTPCRefitterShMap.data(), mTPCRefitterOccMap.data(), mTPCRefitterOccMap.size(), nullptr, o2::base::Propagator::Instance());
+  } else if (isTPCloaded && recoData.inputsTPCclusters) { // TPC-only tracks excluded: clusters still needed for the innermost radius of global tracks
+    mTPCTrackClusIdx = recoData.getTPCTracksClusterRefs();
+    mTPCClusterIdxStruct = &recoData.inputsTPCclusters->clusterIndex;
   }
 
   std::unordered_map<GIndex, std::pair<int, int>> tmap;
   std::unordered_map<GIndex, bool> rejmap;
+  mPoolRejections.clear();
   // The last entry is for unassigned tracks, ignore them. A timeframe holding no collision at
   // all has no entry, and the subtraction would then wrap around.
   int nv = vtxRefs.size() > 0 ? vtxRefs.size() - 1 : 0;
@@ -484,6 +518,7 @@ void SVertexer::buildT2V(const o2::globaltracking::RecoContainer& recoData) // a
       }
       if (tvid.getSource() == GIndex::TPC) {
         if (mSVParams->mExcludeTPCtracks) {
+          flagPoolRejection(tvid, iv, RejTPCExcluded);
           continue;
         }
         // unconstrained TPC tracks require special treatment: there is no point in checking DCA to mean vertex since it is not precise,
@@ -544,19 +579,29 @@ void SVertexer::buildT2V(const o2::globaltracking::RecoContainer& recoData) // a
           nITSclu = itsABTracklet.getNClusters();
         }
       }
-      if (!acceptTrack(tvid, trc) && !heavyIonisingParticle) {
+      PoolRejection accReason{};
+      if (!acceptTrack(tvid, trc, accReason) && !heavyIonisingParticle) {
+        flagPoolRejection(tvid, iv, accReason);
         if (tvid.isAmbiguous()) {
           rejmap[tvid] = true;
         }
         continue;
       }
       if ((isTPCloaded && !hasTPC) && (isITSloaded && (nITSclu < mSVParams->mITSSAminNclu && (!shortOBITSOnlyTrack || mSVParams->mRejectITSonlyOBtrack)))) {
+        flagPoolRejection(tvid, iv, RejShortITSOnly);
         continue; // reject short ITS-only
       }
 
       int posneg = trc.getSign() < 0 ? 1 : 0;
       float r = std::sqrt(trc.getX() * trc.getX() + trc.getY() * trc.getY());
-      mTracksPool[posneg].emplace_back(TrackCand{trc, tvid, {iv, iv}, r, hasTPC, nITSclu, compatibleWithProton});
+      mTracksPool[posneg].emplace_back(TrackCand{trc, tvid, {iv, iv}, r, -1.f, hasTPC, nITSclu, compatibleWithProton});
+      if (hasTPC && !itsGID.isIndexSet() && tvid.getSource() != GIndex::TPC && mTPCClusterIdxStruct && mTPCCorrMaps) {
+        // track with TPC but without ITS (e.g. TPC-TOF, TPC-TRD): its parameters are at the TPC inner reference (minR); the V0 must
+        // not lie beyond its innermost measured point, the innermost TPC cluster (transformed with the TPC track's time, the radius
+        // barely depends on it). Needs the TPC clusters, i.e. TPC among the vertexing sources. TPC-only tracks: in correctTPCTrack.
+        const auto& tpcTrack = recoData.getTPCTrack(tpcGID);
+        mTracksPool[posneg].back().rInnerUpdate = getTPCInnermostR(tpcTrack, tpcTrack.getTime0());
+      }
       if (tvid.getSource() == GIndex::TPC) { // constrained TPC track?
         correctTPCTrack(mTracksPool[posneg].back(), mTPCTracksArray[tvid], -1, -1);
       }
@@ -586,13 +631,25 @@ void SVertexer::buildT2V(const o2::globaltracking::RecoContainer& recoData) // a
 bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, int iN, int ithread)
 {
   auto& fitterV0 = mFitterV0[ithread];
+  // pair rejection info is collected only in MC, for the pairs of likely daughters of the same MC particle
+#ifdef _FILL_SV_POOL_REJECTIONS_
+  const bool mcPair = mUseMC && isSameMCParent(iP, iN);
+  const o2::MCCompLabel mcLab = mcPair ? mPoolMCLabels[POS][iP] : o2::MCCompLabel{};
+  if (mcPair) {
+    mV0RejectionsTmp[ithread][o2::dataformats::V0RejRecord::getV0RejectionKey(seedP.gid, seedN.gid)] |= V0RejBit(V0Checked);
+  }
+#else
+  constexpr bool mcPair = false;
+#endif
+  uint32_t rejAfter3Body = 0, rejIfNotCasc = 0; // reasons of the deferred rejections
+  bool pvMatchInList = false;                   // MC event of some vertex compatible with both prongs coincides with their event
   // Fast rough cuts on pairs before feeding to DCAFitter, tracks are not in the same Frame or at same X
   bool isTPConly = (seedP.gid.getSource() == GIndex::TPC || seedN.gid.getSource() == GIndex::TPC);
   if (mSVParams->mTPCTrackPhotonTune && isTPConly) {
     // Check if Tgl is close enough
     if (std::abs(seedP.getTgl() - seedN.getTgl()) > mSVParams->maxV0TglAbsDiff) {
       LOG(debug) << "RejTgl";
-      return false;
+      return rejectV0(mcPair, seedP, seedN, ithread, V0RejTgl);
     }
     // Check in transverse plane
     float sna, csa;
@@ -607,7 +664,7 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
     float dcr = c2c - r2r;
     if (std::abs(dcr) > mSVParams->mTPCTrackD2R) {
       LOG(debug) << "RejD2R " << c2c << " " << r2r << " " << dcr;
-      return false;
+      return rejectV0(mcPair, seedP, seedN, ithread, V0RejD2R);
     }
     // Will the conversion point look somewhat reasonable
     float r1_r = trkPosCircle.rC / r2r;
@@ -615,7 +672,7 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
     float dR = std::hypot(r2_r * trkPosCircle.xC + r1_r * trkEleCircle.xC, r2_r * trkPosCircle.yC + r1_r * trkEleCircle.yC);
     if (dR > mSVParams->mTPCTrackDR) {
       LOG(debug) << "RejDR" << dR;
-      return false;
+      return rejectV0(mcPair, seedP, seedN, ithread, V0RejDR);
     }
 
     // Setup looser cuts for the DCAFitter
@@ -637,7 +694,7 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
 
   if (nCand == 0) { // discard this pair
     LOG(debug) << "RejDCAFitter";
-    return false;
+    return rejectV0(mcPair, seedP, seedN, ithread, V0RejDCAFitter);
   }
   const auto& v0XYZ = fitterV0.getPCACandidate();
   // validate V0 radial position
@@ -645,18 +702,23 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
   float dxv0 = v0XYZ[0] - mMeanVertex.getX(), dyv0 = v0XYZ[1] - mMeanVertex.getY(), r2v0 = dxv0 * dxv0 + dyv0 * dyv0;
   if (r2v0 < mMinR2ToMeanVertex) {
     LOG(debug) << "RejMinR2ToMeanVertex";
-    return false;
+    return rejectV0(mcPair, seedP, seedN, ithread, V0RejMinR2ToMeanVertex);
   }
   float rv0 = std::sqrt(r2v0), drv0P = rv0 - seedP.minR, drv0N = rv0 - seedN.minR;
-  if (drv0P > mSVParams->causalityRTolerance || drv0P < -mSVParams->maxV0ToProngsRDiff ||
-      drv0N > mSVParams->causalityRTolerance || drv0N < -mSVParams->maxV0ToProngsRDiff) {
-    LOG(debug) << "RejCausality " << drv0P << " " << drv0N;
-    return false;
+  // upper side of the causality check: the V0 must not lie beyond the innermost measured point of a prong. The lower side
+  // (maxV0ToProngsRDiff) uses minR, for all tracks with TPC but without ITS the TPC inner reference: with the innermost cluster it
+  // would reject V0s whose TPC track misses its inner part.
+  const float drv0PUp = seedP.rInnerUpdate > 0.f ? rv0 - seedP.rInnerUpdate : drv0P;
+  const float drv0NUp = seedN.rInnerUpdate > 0.f ? rv0 - seedN.rInnerUpdate : drv0N;
+  if (drv0PUp > mSVParams->causalityRTolerance || drv0P < -mSVParams->maxV0ToProngsRDiff ||
+      drv0NUp > mSVParams->causalityRTolerance || drv0N < -mSVParams->maxV0ToProngsRDiff) {
+    LOG(debug) << "RejCausality " << drv0PUp << " " << drv0P << " " << drv0NUp << " " << drv0N;
+    return rejectV0(mcPair, seedP, seedN, ithread, V0RejCausality);
   }
   const int cand = 0;
   if (!fitterV0.isPropagateTracksToVertexDone(cand) && !fitterV0.propagateTracksToVertex(cand)) {
     LOG(debug) << "RejProp failed";
-    return false;
+    return rejectV0(mcPair, seedP, seedN, ithread, V0RejPropagation);
   }
   const auto& trPProp = fitterV0.getTrack(0, cand);
   const auto& trNProp = fitterV0.getTrack(1, cand);
@@ -671,11 +733,11 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
   float pt2V0 = pV0[0] * pV0[0] + pV0[1] * pV0[1], prodXYv0 = dxv0 * pV0[0] + dyv0 * pV0[1], tDCAXY = prodXYv0 / pt2V0;
   if (pt2V0 < mMinPt2V0) { // pt cut
     LOG(debug) << "RejPt2 " << pt2V0;
-    return false;
+    return rejectV0(mcPair, seedP, seedN, ithread, V0RejPt2);
   }
   if (pV0[2] * pV0[2] / pt2V0 > mMaxTgl2V0) { // tgLambda cut
     LOG(debug) << "RejTgL " << pV0[2] * pV0[2] / pt2V0;
-    return false;
+    return rejectV0(mcPair, seedP, seedN, ithread, V0RejTgLambda);
   }
   float p2V0 = pt2V0 + pV0[2] * pV0[2], ptV0 = std::sqrt(pt2V0);
   // apply mass selections
@@ -728,9 +790,10 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
   if (!goodHyp && mSVParams->checkV0Hypothesis) {
     LOG(debug) << "RejHypo";
     if (!checkFor3BodyDecays && !checkForCascade) {
-      return false;
+      return rejectV0(mcPair, seedP, seedN, ithread, V0RejHypothesis);
     } else {
       rejectAfter3BodyCheck = true;
+      rejAfter3Body |= V0RejBit(V0RejHypothesis);
     }
   }
 
@@ -741,9 +804,10 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
     if (dca2 > mMaxDCAXY2ToMeanVertexV0Casc || cosPAXY < mSVParams->minCosPAXYMeanVertexCascV0) {
       LOG(debug) << "Rej for cascade DCAXY2: " << dca2 << " << cosPAXY: " << cosPAXY;
       if (!checkFor3BodyDecays) {
-        return false;
+        return rejectV0(mcPair, seedP, seedN, ithread, V0RejCascDCAXY);
       } else {
         rejectAfter3BodyCheck = true;
+        rejAfter3Body |= V0RejBit(V0RejCascDCAXY);
       }
     }
   }
@@ -757,16 +821,18 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
   if (dca2 > mMaxDCAXY2ToMeanVertex || cosPAXY < mSVParams->minCosPAXYMeanVertex) {
     if (checkForCascade) {
       rejectIfNotCascade = true;
+      rejIfNotCasc |= V0RejBit(V0RejDCAXY);
     } else if (checkFor3BodyDecays) {
       rejectAfter3BodyCheck = true;
+      rejAfter3Body |= V0RejBit(V0RejDCAXY);
     } else {
       if (mSVParams->mTPCTrackPhotonTune && isTPConly) {
         // Check for looser cut for tpc-only photons only
         if (dca2 > mSVParams->mTPCTrackMaxDCAXY2ToMeanVertex) {
-          return false;
+          return rejectV0(mcPair, seedP, seedN, ithread, V0RejDCAXY);
         }
       } else {
-        return false;
+        return rejectV0(mcPair, seedP, seedN, ithread, V0RejDCAXY);
       }
     }
   }
@@ -780,6 +846,11 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
 
   for (int iv = vlist.getMin(); iv <= vlist.getMax(); iv++) {
     const auto& pv = mPVertices[iv];
+#ifdef _FILL_SV_POOL_REJECTIONS_
+    if (mcPair && pvMatchesMCLabel(mcLab, iv)) {
+      pvMatchInList = true;
+    }
+#endif
     const auto v0XYZ = fitterV0.getPCACandidatePos(cand);
     // check cos of pointing angle
     float dx = v0XYZ[0] - pv.getX(), dy = v0XYZ[1] - pv.getY(), dz = v0XYZ[2] - pv.getZ(), prodXYZv0 = dx * pV0[0] + dy * pV0[1] + dz * pV0[2];
@@ -799,13 +870,19 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
     bestCosPA = cosPA;
   }
   if (!candFound) {
-    return false;
+    return rejectV0(mcPair && pvMatchInList, seedP, seedN, ithread, V0RejCosPA);
   }
   if (bestCosPA < mSVParams->minCosPACascV0) {
     rejectAfter3BodyCheck = true;
+    if (pvMatchInList) {
+      rejAfter3Body |= V0RejBit(V0RejCosPACascV0);
+    }
   }
   if (bestCosPA < mSVParams->minCosPA && checkForCascade) {
     rejectIfNotCascade = true;
+    if (pvMatchInList) {
+      rejIfNotCasc |= V0RejBit(V0RejCosPA);
+    }
   }
   int nV0Ini = mV0sIdxTmp[ithread].size();
   // check 3 body decays
@@ -815,7 +892,7 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
     n3bodyDecays += check3bodyDecays(v0Idxnew, v0new, rv0, pV0, p2V0, iP, POS, vlist, ithread);
   }
   if (rejectAfter3BodyCheck) {
-    return false;
+    return rejectV0(mcPair, seedP, seedN, ithread, rejAfter3Body);
   }
 
   // check cascades
@@ -830,9 +907,11 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
   }
 
   if (nV0Used) { // need to fix the index of V0 for the cascades using this v0
+    // it is added below, after the clones of it which checkCascades added for cascades at other vertices
+    const int v0ID = mV0sIdxTmp[ithread].size();
     for (unsigned int ic = nCascIni; ic < mCascadesIdxTmp[ithread].size(); ic++) {
       if (mCascadesIdxTmp[ithread][ic].getV0ID() == -1) {
-        mCascadesIdxTmp[ithread][ic].setV0ID(nV0Ini);
+        mCascadesIdxTmp[ithread][ic].setV0ID(v0ID);
       }
     }
   }
@@ -850,6 +929,8 @@ bool SVertexer::checkV0(const TrackCand& seedP, const TrackCand& seedN, int iP, 
     if (mSVParams->createFullV0s) {
       mV0sTmp[ithread].push_back(v0new);
     }
+  } else {
+    rejectV0(mcPair, seedP, seedN, ithread, rejIfNotCasc | V0RejBit(V0RejNotUsedAsCascV0));
   }
 
   if (mStrTracker) {
@@ -1005,11 +1086,16 @@ int SVertexer::checkCascades(const V0Index& v0Idx, const V0& v0, float rv0, std:
       } else {                          // add V0 clone for this cascade (may be used also by other cascades)
         const auto& pv = mPVertices[cascVtxID];
         cascIdx.setV0ID(mV0sIdxTmp[ithread].size()); // set the new V0 index in the cascade
-        pvMap[cascVtxID] = mV0sTmp[ithread].size();  // add the new V0 index to the map
+        pvMap[cascVtxID] = mV0sIdxTmp[ithread].size(); // add the new V0 index to the map (mV0sTmp is filled only with createFullV0s)
         mV0sIdxTmp[ithread].emplace_back(cascVtxID, v0Idx.getProngs());
         if (mSVParams->createFullV0s) {
           mV0sTmp[ithread].push_back(v0);
-          float dx = v0.getX() - pv.getX(), dy = v0.getY() - pv.getY(), dz = v0.getZ() - pv.getZ(), prodXYZ = dx * pV0[0] + dy * pV0[1] + dz * pV0[2];
+          // cosPA to the cascade's vertex: the V0 position in global coordinates (getX/getY are in the V0's sector frame)
+          const auto v0XYZ = v0.getXYZGlo();
+          float dx = v0XYZ.X() - pv.getX();
+          float dy = v0XYZ.Y() - pv.getY();
+          float dz = v0XYZ.Z() - pv.getZ();
+          float prodXYZ = dx * pV0[0] + dy * pV0[1] + dz * pV0[2];
           mV0sTmp[ithread].back().setCosPA(prodXYZ / std::sqrt((dx * dx + dy * dy + dz * dz) * p2V0));
         }
       }
@@ -1286,6 +1372,7 @@ void SVertexer::setNThreads(int n)
 bool SVertexer::processTPCTrack(const o2::tpc::TrackTPC& trTPC, GIndex gid, int vtxid)
 {
   if (mSVParams->mTPCTrackMaxX > 0. && trTPC.getX() > mSVParams->mTPCTrackMaxX) {
+    flagPoolRejection(gid, vtxid, RejTPCMaxX);
     return true;
   }
   // if TPC trackis unconstrained, try to create in the tracks pool a clone constrained to vtxid vertex time.
@@ -1308,10 +1395,11 @@ bool SVertexer::processTPCTrack(const o2::tpc::TrackTPC& trTPC, GIndex gid, int 
     }
   }
 
-  auto& trLoc = mTracksPool[posneg].emplace_back(TrackCand{trTPC, gid, {vtxid, vtxid}, 0., true, -1, compatibleWithProton});
+  auto& trLoc = mTracksPool[posneg].emplace_back(TrackCand{trTPC, gid, {vtxid, vtxid}, 0., -1.f, true, -1, compatibleWithProton});
   auto err = correctTPCTrack(trLoc, trTPC, twe.getTimeStamp(), twe.getTimeStampError());
   if (err < 0) {
     mTracksPool[posneg].pop_back(); // discard
+    flagPoolRejection(gid, vtxid, RejTPCTimeCorr);
     return true;
   }
 
@@ -1329,6 +1417,7 @@ bool SVertexer::processTPCTrack(const o2::tpc::TrackTPC& trTPC, GIndex gid, int 
     bool dRD2 = drd2 > mSVParams->mTPCTrackXY2Radius;
 
     if (dCls || dDPV || dRD2) {
+      flagPoolRejection(gid, vtxid, dCls ? RejTPCPhotonNCls : (dDPV ? RejTPCPhotonDPV : RejTPCPhotonRD2));
       mTracksPool[posneg].pop_back();
       return true;
     }
@@ -1362,16 +1451,31 @@ float SVertexer::correctTPCTrack(SVertexer::TrackCand& trc, const o2::tpc::Track
   // eventually should be refitted, at the moment we simply shift...
   trc.setZ(tTPC.getZ() + (tTPC.hasASideClustersOnly() ? dDrift : -dDrift));
   trc.setCov(trc.getSigmaZ2() + driftErr * driftErr, o2::track::kSigZ2);
-  uint8_t sector, row;
+  // as for the other tracks with TPC but without ITS: upper side of the V0 causality check at the innermost cluster, lower side at
+  // the TPC inner reference
+  trc.rInnerUpdate = getTPCInnermostR(tTPC, tTB);
+  trc.minR = o2::constants::geom::XTPCInnerRef;
+  return driftErr;
+}
+
+//______________________________________________
+float SVertexer::getTPCInnermostR(const o2::tpc::TrackTPC& tTPC, float tTB) const
+{
+  // radius of the innermost TPC cluster of the track, transformed with the time tTB [TPC time bins], at least the TPC inner
+  // reference radius
+  uint8_t sector;
+  uint8_t row;
   auto cl = &tTPC.getCluster(mTPCTrackClusIdx, tTPC.getNClusters() - 1, *mTPCClusterIdxStruct, sector, row);
-  float x = 0, y = 0, z = 0;
+  float x = 0;
+  float y = 0;
+  float z = 0;
   mTPCCorrMaps->Transform(sector, row, cl->getPad(), cl->getTime(), x, y, z, tTB);
   if (x < o2::constants::geom::XTPCInnerRef) {
     x = o2::constants::geom::XTPCInnerRef;
   }
-  trc.minR = std::sqrt(x * x + y * y);
-  LOGP(debug, "set MinR = {} for row {}, x:{}, y:{}, z:{}", trc.minR, row, x, y, z);
-  return driftErr;
+  const float r = std::sqrt(x * x + y * y);
+  LOGP(debug, "innermost TPC cluster R = {} for row {}, x:{}, y:{}, z:{}", r, row, x, y, z);
+  return r;
 }
 
 //______________________________________________

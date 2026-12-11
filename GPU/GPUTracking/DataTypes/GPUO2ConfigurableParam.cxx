@@ -16,6 +16,7 @@
 #include "Interface/GPUO2InterfaceConfiguration.h"
 #include "GPUDataTypesIO.h"
 #include "GPUConfigDump.h"
+#include <utility>
 
 using namespace o2::gpu;
 #define BeginNamespace(name)
@@ -35,6 +36,7 @@ using namespace o2::gpu;
 #define AddCustomCPP(...)
 #define AddHelp(...)
 #define AddShortcut(...)
+#include "GPUSettingsListDisplay.h"
 #include "GPUSettingsList.h"
 #undef BeginNamespace
 #undef EndNamespace
@@ -80,6 +82,7 @@ GPUSettingsO2 GPUO2InterfaceConfiguration::ReadConfigurableParam(GPUO2InterfaceC
 #define AddCustomCPP(...)
 #define AddHelp(...)
 #define AddShortcut(...)
+#include "GPUSettingsListDisplay.h"
 #include "GPUSettingsList.h"
 #undef BeginNamespace
 #undef EndNamespace
@@ -99,10 +102,10 @@ GPUSettingsO2 GPUO2InterfaceConfiguration::ReadConfigurableParam(GPUO2InterfaceC
 #undef AddHelp
 #undef AddShortcut
 
-  obj.configProcessing = proc;
-  obj.configReconstruction = rec;
-  obj.configDisplay = display;
-  obj.configQA = QA;
+  obj.configProcessing = std::move(proc);
+  obj.configReconstruction = std::move(rec);
+  obj.configDisplay = std::move(display);
+  obj.configQA = std::move(QA);
   if (obj.configGRP.grpContinuousMaxTimeBin < 0) {
     if (global.setMaxTimeBin != -2) {
       obj.configGRP.grpContinuousMaxTimeBin = global.setMaxTimeBin;

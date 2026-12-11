@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <memory>
 #include "ML/OrtInterface.h"
 
 class OrtMemoryInfo;
@@ -28,11 +29,6 @@ namespace Ort
 struct Env;
 struct MemoryInfo;
 } // namespace Ort
-
-namespace o2::OrtDataType
-{
-struct Float16_t;
-}
 
 namespace o2::gpu
 {

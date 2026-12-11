@@ -17,18 +17,22 @@
 
 #include "GPUDisplay.h"
 #include "GPULogging.h"
+#include "frontend/GPUDisplayConsole.h"
 
 namespace o2::gpu
 {
 template <typename... Args>
-void GPUDisplay::SetInfo(Args... args)
+void GPUDisplay::SetInfo(const char* format, Args... args)
 {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-security"
 #pragma GCC diagnostic ignored "-Wformat-truncation"
-  snprintf(mInfoText2, 1024, args...);
+  snprintf(mInfoText2, 1024, format, args...);
 #pragma GCC diagnostic pop
   GPUInfo("%s", mInfoText2);
+  mFrontend->mConsole->consoleInfo(format, mInfoText2);
+  mGUIInfoText = mInfoText2;
+  mGUIInfoTextCounter++;
   mInfoText2Timer.ResetStart();
 }
 } // namespace o2::gpu

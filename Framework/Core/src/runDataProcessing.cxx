@@ -26,6 +26,7 @@
 #include "Framework/DataProcessingDevice.h"
 #include "Framework/DataProcessingContext.h"
 #include "Framework/DataProcessorSpec.h"
+#include "Framework/DataProcessorSpecHelpers.h"
 #include "Framework/PluginManager.h"
 #include "Framework/DeviceControl.h"
 #include "Framework/DeviceExecution.h"
@@ -1091,7 +1092,7 @@ int doChild(int argc, char** argv, ServiceRegistry& serviceRegistry,
                                      &deviceContext,
                                      &driverConfig,
                                      &loop](fair::mq::DeviceRunner& r) {
-    ServiceRegistryRef serviceRef = {serviceRegistry};
+    ServiceRegistryRef serviceRef{serviceRegistry};
     simpleRawDeviceService = std::make_unique<SimpleRawDeviceService>(nullptr, spec);
     serviceRef.registerService(ServiceRegistryHelpers::handleForService<RawDeviceService>(simpleRawDeviceService.get()));
 
@@ -1135,7 +1136,7 @@ int doChild(int argc, char** argv, ServiceRegistry& serviceRegistry,
   runner.AddHook<fair::mq::hooks::InstantiateDevice>(afterConfigParsingCallback);
 
   auto result = runner.Run();
-  ServiceRegistryRef serviceRef = {serviceRegistry};
+  ServiceRegistryRef serviceRef{serviceRegistry};
   auto& context = serviceRef.get<DataProcessorContext>();
   DataProcessorContext::preExitCallbacks(context.preExitHandles, serviceRef);
   return result;
@@ -1254,6 +1255,7 @@ std::vector<std::regex> getDumpableMetrics()
   dumpableMetrics.emplace_back("^aod-file-read-info$");
   dumpableMetrics.emplace_back("^aod-largest-object-written$");
   dumpableMetrics.emplace_back("^aod-invalid-read-skipped-timeframes$");
+  dumpableMetrics.emplace_back("^aod-file-open-skipped-files$");
   dumpableMetrics.emplace_back("^table-bytes-.*");
   dumpableMetrics.emplace_back("^total-timeframes.*");
   dumpableMetrics.emplace_back("^device_state.*");
@@ -1496,7 +1498,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
     if (service.driverStartup == nullptr) {
       continue;
     }
-    service.driverStartup(serviceRegistry, DeviceConfig{varmap});
+    service.driverStartup(ServiceRegistryRef{serviceRegistry}, DeviceConfig{varmap});
   }
 
   ServiceRegistryRef ref{serviceRegistry};
@@ -1514,7 +1516,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
   // This is to make sure we can process metrics, commands, configuration
   // changes coming from websocket (or even via any standard uv_stream_t, I guess).
   DriverServerContext serverContext{
-    .registry = {serviceRegistry},
+    .registry = ServiceRegistryRef{serviceRegistry},
     .loop = loop,
     .controls = &controls,
     .infos = &infos,
@@ -1583,8 +1585,9 @@ int runStateMachine(DataProcessorSpecs const& workflow,
       driverInfo.states.push_back(DriverState::QUIT_REQUESTED);
     }
     // If one of the children dies and sigint was not requested
-    // we should decide what to do.
-    if (sigchld_requested == true && driverInfo.sigchldRequested == false) {
+    // we should decide what to do. A SIGCHLD before any device is spawned
+    // (e.g. from the shell wordexp uses on macOS) is kept for later.
+    if (sigchld_requested == true && driverInfo.sigchldRequested == false && !infos.empty()) {
       driverInfo.sigchldRequested = true;
       driverInfo.states.push_back(DriverState::HANDLE_CHILDREN);
     }
@@ -1624,7 +1627,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
         /// would be that we start an application and then we wait for
         /// resource offers from DDS or whatever resource manager we use.
         for (auto& callback : driverInitCallbacks) {
-          callback(serviceRegistry, {varmap});
+          callback(ServiceRegistryRef{serviceRegistry}, {varmap});
         }
         driverInfo.states.push_back(DriverState::RUNNING);
         //        driverInfo.states.push_back(DriverState::REDEPLOY_GUI);
@@ -1672,7 +1675,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
           /// prune device inputs
           auto altered_workflow = workflow;
 
-          auto confNameFromParam = [](std::string const& paramName) {
+          auto controlParamFromName = [](std::string const& paramName) {
             std::regex name_regex(R"(^control:([\w-]+)\/(\w+))");
             auto match = std::sregex_token_iterator(paramName.begin(), paramName.end(), name_regex, 0);
             if (match == std::sregex_token_iterator()) {
@@ -1683,6 +1686,8 @@ int runStateMachine(DataProcessorSpecs const& workflow,
             return std::pair{task, conf};
           };
           bool altered = false;
+          // verify uniformity of ccdb request for a each unique column
+          std::unordered_map<std::string, std::string> ccdbPaths;
           for (auto& device : altered_workflow) {
             // ignore internal devices
             if (device.name.find("internal") != std::string::npos) {
@@ -1699,32 +1704,56 @@ int runStateMachine(DataProcessorSpecs const& workflow,
             if (!hasMetadata) {
               continue;
             }
-            // ignore devices with no control options
-            auto hasControls = std::ranges::any_of(device.inputs, [](InputSpec const& spec) {
+            // ignore devices with no control or ccdb options
+            auto hasControlsOrCcdbs = std::ranges::any_of(device.inputs, [](InputSpec const& spec) {
               return std::ranges::any_of(spec.metadata, [](ConfigParamSpec const& param) {
-                return param.type == VariantType::Bool && param.name.find("control:") != std::string::npos;
+                return param.type == VariantType::Bool && (param.name.starts_with("control:") || param.name.starts_with("ccdb:"));
               });
             });
-            if (!hasControls) {
+            if (!hasControlsOrCcdbs) {
               continue;
             }
 
             LOGP(debug, "Adjusting device {}", device.name.c_str());
 
-            auto configStore = DeviceConfigurationHelpers::getConfiguration(serviceRegistry, device.name.c_str(), device.options);
+            auto configStore = DeviceConfigurationHelpers::getConfiguration(ServiceRegistryRef{serviceRegistry}, device.name.c_str(), device.options);
             if (configStore != nullptr) {
               auto reg = std::make_unique<ConfigParamRegistry>(std::move(configStore));
               for (auto& input : device.inputs) {
                 for (auto& param : input.metadata) {
-                  if (param.type == VariantType::Bool && param.name.find("control:") != std::string::npos) {
+                  if (param.type == VariantType::Bool && param.name.starts_with("control:")) {
+                    // update inputs from process switches
                     if (param.name != "control:default" && param.name != "control:spawn" && param.name != "control:build" && param.name != "control:define") {
-                      auto confName = confNameFromParam(param.name).second;
+                      auto confName = controlParamFromName(param.name).second;
                       param.defaultValue = reg->get<bool>(confName.c_str());
                     }
+                  } else if (param.type == VariantType::String && param.name.starts_with("ccdb:")) {
+                    // update inputs ccdb urls from configuration
+                    param.defaultValue = reg->get<std::string>(param.name.c_str());
                   }
                 }
               }
             }
+            // after updating the urls, verify the consistency
+            for (auto& input : device.inputs) {
+              for (auto& param : input.metadata) {
+                if (param.type != VariantType::String || !param.name.starts_with("ccdb:")) {
+                  continue;
+                }
+                if (ccdbPaths.contains(param.name)) {
+                  if (ccdbPaths[param.name] != param.defaultValue.get<std::string>()) {
+                    throw runtime_error_f(fmt::format("Task {} has a CCDB path inconsistent with another found in same workflow: {} vs {}",
+                                                      device.name.c_str(),
+                                                      param.defaultValue.get<std::string>().c_str(),
+                                                      ccdbPaths[param.name].c_str())
+                                            .c_str());
+                  }
+                } else {
+                  ccdbPaths.emplace(param.name, param.defaultValue.get<std::string>());
+                }
+              }
+            }
+
             /// FIXME: use commandline arguments as alternative
             LOGP(debug, "Original inputs: ");
             for (auto& input : device.inputs) {
@@ -1869,7 +1898,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
             if (device.name.find("internal") != std::string::npos) {
               continue;
             }
-            auto configStore = DeviceConfigurationHelpers::getConfiguration(serviceRegistry, device.name.c_str(), device.options);
+            auto configStore = DeviceConfigurationHelpers::getConfiguration(ServiceRegistryRef{serviceRegistry}, device.name.c_str(), device.options);
             if (configStore != nullptr) {
               auto reg = std::make_unique<ConfigParamRegistry>(std::move(configStore));
               for (auto& option : device.options) {
@@ -2019,7 +2048,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
             callback();
             for (auto& service : driverServices) {
               if (service.postRenderGUI) {
-                service.postRenderGUI(serviceRegistry);
+                service.postRenderGUI(ServiceRegistryRef{serviceRegistry});
               }
             }
           };
@@ -2058,6 +2087,11 @@ int runStateMachine(DataProcessorSpecs const& workflow,
             "--aod-writer-maxfilesize",
             "--aod-writer-keep",
             "--aod-max-io-rate",
+            "--aod-reader-backend",
+            "--aod-reader-threads",
+            "--aod-reader-prefetch",
+            "--aod-reader-local-io",
+            "--aod-reader-buffer-mb",
             "--aod-parent-access-level",
             "--aod-parent-base-path-replacement",
             "--aod-origin-level-mapping",
@@ -2120,7 +2154,7 @@ int runStateMachine(DataProcessorSpecs const& workflow,
         GETCPU(parentCPU);
 #endif
         for (auto& callback : preScheduleCallbacks) {
-          callback(serviceRegistry, {varmap});
+          callback(ServiceRegistryRef{serviceRegistry}, {varmap});
         }
         childFds.resize(runningWorkflow.devices.size());
         for (int di = 0; di < (int)runningWorkflow.devices.size(); ++di) {
@@ -2137,14 +2171,14 @@ int runStateMachine(DataProcessorSpecs const& workflow,
                         runningWorkflow.devices, driverInfo,
                         controls, deviceExecutions, infos,
                         allStates,
-                        serviceRegistry, varmap,
+                        ServiceRegistryRef{serviceRegistry}, varmap,
                         childFds, parentCPU, parentNode);
           }
         }
         handleSignals();
         handleChildrenStdio(&serverContext, forwardedStdin.str(), childFds, pollHandles);
         for (auto& callback : postScheduleCallbacks) {
-          callback(serviceRegistry, {varmap});
+          callback(ServiceRegistryRef{serviceRegistry}, {varmap});
         }
         assert(infos.empty() == false);
 
@@ -2854,6 +2888,14 @@ o2::framework::ConfigContext createConfigContext(std::unique_ptr<ConfigParamRegi
                                                  std::vector<o2::framework::ConfigParamSpec>& workflowOptions,
                                                  std::vector<o2::framework::ConfigParamSpec>& extraOptions, int argc, char** argv)
 {
+  for (int i = 1; i < argc; i++) { // apply --severity already to messages printed by defineDataProcessing, doMain validates it later
+    std::string_view arg = argv[i];
+    if (arg == "--severity" && i + 1 < argc) {
+      fair::Logger::SetConsoleSeverity(std::string(argv[i + 1]));
+    } else if (arg.starts_with("--severity=")) {
+      fair::Logger::SetConsoleSeverity(std::string(arg.substr(11)));
+    }
+  }
   std::vector<std::unique_ptr<o2::framework::ParamRetriever>> retrievers;
   std::unique_ptr<o2::framework::ParamRetriever> retriever{new o2::framework::BoostOptionsRetriever(true, argc, argv)};
   retrievers.emplace_back(std::move(retriever));
@@ -3006,7 +3048,16 @@ int doMain(int argc, char** argv, o2::framework::WorkflowSpec const& workflow,
       if (found == physicalWorkflow.end()) {
         physicalWorkflow.push_back(dp);
         rankIndex.insert(std::make_pair(dp.name, workflowHashB));
+      } else if (DataProcessorSpecHelpers::isPlaceholder(*found)) {
+        auto algorithm = std::move(found->algorithm);
+        *found = dp;
+        found->algorithm = std::move(algorithm);
       }
+    }
+  }
+  for (auto& dp : physicalWorkflow) {
+    if (DataProcessorSpecHelpers::isPlaceholder(dp)) {
+      LOGP(fatal, "{} was not built, but the driver did not pass its spec.", dp.name);
     }
   }
 

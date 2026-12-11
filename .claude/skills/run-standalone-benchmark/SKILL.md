@@ -1,30 +1,33 @@
 ---
 name: run-standalone-benchmark
-description: Build the ALICE O2 standalone benchmark in non-deterministic mode and run the 50kHz benchmark. Use when asked to benchmark, measure performance, or run a non-deterministic build of the O2 standalone.
+description: Build the ALICE O2 standalone benchmark in non-deterministic mode and run the single-50kHz benchmark, on an NVIDIA GPU, an AMD GPU or the CPU. Use when asked to benchmark, measure performance, or run a non-deterministic build of the O2 standalone.
 ---
 
 **Owned by the `build-verify` subagent** — delegate to that agent rather than running this skill directly from the main thread or another agent.
 
-[Run these 4 commands first, exactly as written, and use their output where each is named below. Run them one per call, or all in one Bash call joined with &&.]
-1. `module load ninja/fortran-v1.11.1.g9-15 Vc/1.4.5-10 boost/v1.83.0-alice2-57 fmt/11.1.2-14 CMake/v3.31.6-10 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-04-alice9-15 ONNXRuntime/v1.22.0-71 GLFW/3.3.2-25`
-2. `cmake -B /scratch/build -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90 -DCMAKE_INSTALL_PREFIX=/scratch /root/alice/O2/GPU/GPUTracking/Standalone > /scratch/cmake-configure.log`
-3. `cmake --build /scratch/build --target install -j8 > /scratch/cmake-build.log`
-4. `cd /scratch && /scratch/ca -e 50kHz -g --seed 0 --memSize 9000000000 --sync --debug 1 > /scratch/run-benchmarks.log`
+## Run
 
-Build and run the benchmark configuration for performance measurement. The logs of the cmake commands are written to `/scratch/cmake-configure.log` and `/scratch/cmake-build.log`. The benchmark times and logs are written to `/scratch/run-benchmarks.log`. It should end with `CUDA Uninitialized` and contain no `std::bad_alloc`, `Aborted`, or `CUDA Error`. If it crashes, don't retry blindly, but report the exact error and ask before re-running. The results are not verified, as the benchmark is non-deterministic. For verification, see the `run-standalone-verify` skill. Use the following defaults for the parameters: `memSize=9000000000`, `events=50kHz`, `debug=1`. You can override these defaults by providing arguments to the skill.
+One command loads the modules, configures, builds and runs. It works from any directory inside the repository. Run it in the background or with a 600000 ms timeout:
 
-## Load environment modules
+```bash
+bash "$(git rev-parse --show-toplevel)/.claude/scripts/standalone.sh" benchmark [backend=...] [target=...] [events=...] [memSize=...] [-- extra ca arguments]
+```
 
-[output of command 1, `module load ninja/fortran-v1.11.1.g9-15 Vc/1.4.5-10 boost/v1.83.0-alice2-57 fmt/11.1.2-14 CMake/v3.31.6-10 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-04-alice9-15 ONNXRuntime/v1.22.0-71 GLFW/3.3.2-25`]
+| parameter | default | meaning |
+|---|---|---|
+| `backend` | `auto` | `auto`, `cuda`, `hip` or `cpu` |
+| `target` | detected | CUDA compute capability (`89`, `90`, `120`) or AMD architecture (`gfx942`, `gfx1100`); separate several with `;` and quote the argument. The GPU parameters are optimized for the first one only, so put the GPU you run on first |
+| `events` | `single-50kHz` | name inside `/root/standalone/events` (override with `O2_EVENTS_DIR`), or an absolute path. A missing `o2-simple`, `single-50kHz`, `20kHz`, `30kHz` or `50kHz` is downloaded to `/scratch/events` |
+| `memSize` | `9000000000`, `32000000000` on the CPU | bytes |
 
-## CMake configure (non-deterministic mode)
+Relative paths are resolved against the current directory; an `events` value without `/` is a name. Environment variables: `O2_SCRATCH` (build and log directory, default `/scratch/o2-standalone`), `O2_DOWNLOAD_DIR` (where downloads go, default `/scratch`), `ROCM_PATH` (where to look for `amd-smi` if it isn't on `PATH`, default `/opt/rocm`).
 
-[output of command 2, `cmake -B /scratch/build -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90 -DCMAKE_INSTALL_PREFIX=/scratch /root/alice/O2/GPU/GPUTracking/Standalone > /scratch/cmake-configure.log`]
+Extra `ca` arguments go after `--` and are appended last, e.g. `-- --runs 10 --debug 2` (the default is `--debug 1`).
 
-## CMake build
+`auto` detects the GPU of this machine (`.claude/scripts/detect_backend.sh` in the repository). If detection fails, report the message instead of falling back to another backend. A `target` that doesn't match the local GPU only tests compilation, the run will fail.
 
-[output of command 3, `cmake --build /scratch/build --target install -j8 > /scratch/cmake-build.log`]
+## Results
 
-## Run (non-deterministic mode for benchmarks)
+Each step prints `PASS: ...`, and the first failure prints `FAIL: ...` and exits non-zero. Everything is in `/scratch/o2-standalone/<backend>[-<target>]-nondet/`: `module.log`, `cmake-configure.log`, `cmake-build.log` and `run.log`, which holds the benchmark times (the logs of the previous run are in `previous/`). If it crashes, don't retry blindly, but report the exact error and ask before re-running.
 
-[output of command 4, `cd /scratch && /scratch/ca -e 50kHz -g --seed 0 --memSize 9000000000 --sync --debug 1 > /scratch/run-benchmarks.log`]
+The results are not verified, as the benchmark is non-deterministic. For verification, see the `run-standalone-verify` skill.

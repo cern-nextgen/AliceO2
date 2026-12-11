@@ -13,15 +13,22 @@
 /// \author David Rohr
 
 #include "GPUDisplay.h"
+#include "frontend/GPUDisplayInfo.inc"
+#include "HandMadeMath.h"
 #include "GPUChainTracking.h"
 #include "GPULogging.h"
 #include "GPUParam.h"
+#include "utils/unique_file.h"
 
 #ifndef _WIN32
 #include "bitmapfile.h"
 #endif
 
 #include "oneapi/tbb.h"
+#include <format>
+#include <algorithm>
+#include <string>
+#include <vector>
 
 using namespace o2::gpu;
 
@@ -54,6 +61,101 @@ void GPUDisplay::disableUnsupportedOptions()
   }
 }
 
+void GPUDisplay::takeScreenshot()
+{
+  static int32_t nScreenshot = 1;
+  mCfgC.requestScreenshot = true;
+  mScreenshotFile = std::format("{}{}.bmp", mCfgO.mscreenShotName, nScreenshot++);
+}
+
+void GPUDisplay::SaveGLPos()
+{
+  const char* file = mCfgO.glPosFile.c_str();
+  FILE* ftmp = fopen(file, "w+b");
+  if (!ftmp) {
+    SetInfo("Error opening file %s", file);
+    return;
+  }
+  bool ok = fwrite(mViewMatrix.get(), sizeof(*mViewMatrix), 1, ftmp) == 1;
+  ok = fclose(ftmp) == 0 && ok;
+  SetInfo(ok ? "Camera position stored to file %s" : "Error writing camera position to file %s", file);
+}
+
+void GPUDisplay::LoadGLPos()
+{
+  const char* file = mCfgO.glPosFile.c_str();
+  unique_file ftmp(fopen(file, "rb"));
+  if (!ftmp) {
+    SetInfo("Error opening file %s", file);
+    return;
+  }
+  hmm_mat4 matrix;
+  const bool ok = fread(&matrix, sizeof(matrix), 1, ftmp.get()) == 1;
+  if (ok) {
+    *mViewMatrix = matrix;
+    calcXYZ(&mViewMatrix->Elements[0][0]);
+  }
+  SetInfo(ok ? "Camera position loaded from file %s" : "Error reading camera position from file %s", file);
+}
+
+void GPUDisplay::SaveGLAnimation()
+{
+  const char* file = mCfgO.glAnimationFile.c_str();
+  FILE* ftmp = fopen(file, "w+b");
+  if (!ftmp) {
+    SetInfo("Error opening file %s", file);
+    return;
+  }
+  const int32_t size = mAnimationVectors.size();
+  bool ok = fwrite(&mCfgL, sizeof(mCfgL), 1, ftmp) == 1 && fwrite(&size, sizeof(size), 1, ftmp) == 1;
+  ok = ok && fwrite(mCfgC.animationPoints.values.data(), sizeof(float), size, ftmp) == (size_t)size;
+  ok = ok && fwrite(mAnimationVectors.data(), sizeof(mAnimationVectors[0]), size, ftmp) == (size_t)size;
+  ok = fclose(ftmp) == 0 && ok;
+  SetInfo(ok ? "Animation path stored to file %s" : "Error writing animation path to file %s", file);
+}
+
+void GPUDisplay::LoadGLAnimation()
+{
+  StopAnimation();
+  const char* file = mCfgO.glAnimationFile.c_str();
+  unique_file ftmp(fopen(file, "rb"));
+  if (!ftmp) {
+    SetInfo("Error opening file %s", file);
+    return;
+  }
+  GPUSettingsDisplayLight cfg;
+  int32_t size = 0;
+  bool ok = fread(&cfg, sizeof(cfg), 1, ftmp.get()) == 1 && fread(&size, sizeof(size), 1, ftmp.get()) == 1 && size >= 0;
+  if (ok) {
+    const long start = ftell(ftmp.get());
+    fseek(ftmp.get(), 0, SEEK_END);
+    ok = (size_t)ftell(ftmp.get()) == start + (size_t)size * (sizeof(float) + sizeof(animationVector));
+    fseek(ftmp.get(), start, SEEK_SET);
+  }
+  if (ok) {
+    mCfgC.animationPoints.values.resize(size);
+    mAnimationVectors.resize(size);
+    ok = ok && fread(mCfgC.animationPoints.values.data(), sizeof(float), size, ftmp.get()) == (size_t)size;
+    ok = ok && fread(mAnimationVectors.data(), sizeof(mAnimationVectors[0]), size, ftmp.get()) == (size_t)size;
+    mCfgC.animationPoints.selected = -1;
+    if (ok) {
+      mCfgL = cfg;
+      updateConfig();
+    } else {
+      resetAnimation(); // Read error after the size check: no incomplete path
+    }
+  }
+  SetInfo(ok ? "Animation path loaded from file %s" : "Error reading animation path from file %s", file);
+}
+
+std::string GPUDisplay::trackFilterName() const
+{
+  if (mCfgH.trackFilter <= 0) {
+    return "";
+  }
+  return (uint32_t)mCfgH.trackFilter <= mConfig.filterMacros.size() ? "displayTrackFilter/" + mConfig.filterMacros[mCfgH.trackFilter - 1] : "Custom Macro";
+}
+
 void GPUDisplay::DoScreenshot(const char* filename, std::vector<char>& pixels, float animateTime)
 {
   size_t screenshot_x = mBackend->mScreenWidth * mCfgR.screenshotScaleFactor;
@@ -65,8 +167,8 @@ void GPUDisplay::DoScreenshot(const char* filename, std::vector<char>& pixels, f
   }
 
   if (filename) {
-    FILE* fp = fopen(filename, "w+b");
-    if (fp == nullptr) {
+    unique_file fp(fopen(filename, "w+b"));
+    if (!fp) {
       GPUError("Error opening screenshot file %s", filename);
       return;
     }
@@ -90,37 +192,54 @@ void GPUDisplay::DoScreenshot(const char* filename, std::vector<char>& pixels, f
     bmpIH.biXPelsPerMeter = 5670;
     bmpIH.biYPelsPerMeter = 5670;
 
-    fwrite(&bmpFH, 1, sizeof(bmpFH), fp);
-    fwrite(&bmpIH, 1, sizeof(bmpIH), fp);
-    fwrite(pixels.data(), 1, size, fp);
-    fclose(fp);
+    fwrite(&bmpFH, 1, sizeof(bmpFH), fp.get());
+    fwrite(&bmpIH, 1, sizeof(bmpIH), fp.get());
+    fwrite(pixels.data(), 1, size, fp.get());
   }
 }
 
 void GPUDisplay::showInfo(const char* info)
 {
-  mBackend->updateFontScale(mFrontend->getDisplayScale());
-  mBackend->prepareText();
+  if (mCfgO.printInfoTextGUI) {
+    mGUIInfoStatus = info;
+  }
+  if (!(mCfgO.printInfoText & 1)) {
+    return;
+  }
   float colorValue = mCfgL.invertColors ? 0.f : 1.f;
-  OpenGLPrint(info, 40.f, 20.f + std::max(20, mDrawTextFontSize + 4), colorValue, colorValue, colorValue, 1);
+  GLPrintText(info, 40.f, 20.f + std::max(20, mDrawTextFontSize + 4), colorValue, colorValue, colorValue, 1);
   if (mInfoText2Timer.IsRunning()) {
-    if (mInfoText2Timer.GetCurrentElapsedTime() >= 6) {
+    const float time = mInfoText2Timer.GetCurrentElapsedTime(), shown = mConfig.internal.setInfoTime, transition = mConfig.internal.setInfoTransition;
+    if (time >= shown + transition) {
       mInfoText2Timer.Reset();
     } else {
-      OpenGLPrint(mInfoText2, 40.f, 20.f, colorValue, colorValue, colorValue, 6 - mInfoText2Timer.GetCurrentElapsedTime());
+      GLPrintText(mInfoText2, 40.f, 20.f, colorValue, colorValue, colorValue, time <= shown ? 1.f : 1.f - (time - shown) / transition); // Opaque, then fading out
     }
   }
-  if (mInfoHelpTimer.IsRunning() || mPrintInfoTextAlways) {
+  if (mInfoHelpTimer.IsRunning() || mCfgO.printInfoTextAlways) {
     if (mInfoHelpTimer.GetCurrentElapsedTime() >= 6) {
       mInfoHelpTimer.Reset();
     } else {
       PrintGLHelpText(colorValue);
     }
   }
-  mBackend->finishText();
 }
 
-void GPUDisplay::OpenGLPrint(const char* s, float x, float y, float r, float g, float b, float a, bool fromBotton)
+float GPUDisplay::consoleVerticalFraction()
+{
+  const bool running = mConsoleTimer.IsRunning();
+  if (!mCfgC.showConsole && !running) {
+    return 0.f;
+  }
+  const double time = mConsoleTimer.GetCurrentElapsedTime();
+  if (running && !mCfgC.showConsole && time >= mConfig.internal.consoleDelay) { // Keeps running while open, for the blinking cursor
+    mConsoleTimer.Stop();
+  }
+  const float progress = running && mConfig.internal.consoleDelay > 0.f ? std::min(1.f, (float)(time / mConfig.internal.consoleDelay)) : 1.f;
+  return mConfig.internal.consoleVertical * (mCfgC.showConsole ? progress : 1.f - progress);
+}
+
+void GPUDisplay::GLPrintText(const char* s, float x, float y, float r, float g, float b, float a, uint32_t nCharacters, bool fromBotton)
 {
   if (mBackend->mFreetypeInitialized) {
     const float scale = mFrontend->getDisplayScale();
@@ -130,8 +249,6 @@ void GPUDisplay::OpenGLPrint(const char* s, float x, float y, float r, float g, 
       y = mBackend->mScreenHeight - y;
     }
     float color[4] = {r, g, b, a};
-    mBackend->OpenGLPrint(s, x, y, color, scale / mBackend->mFontRasterScale);
-  } else if (mFrontend->mCanDrawText) {
-    mFrontend->OpenGLPrint(s, x, y, r, g, b, a, fromBotton);
+    mBackend->GLPrintText(s, x, y, color, scale / mBackend->mFontRasterScale, nCharacters);
   }
 }

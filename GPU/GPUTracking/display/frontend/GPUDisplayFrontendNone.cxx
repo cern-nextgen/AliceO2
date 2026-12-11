@@ -14,6 +14,7 @@
 
 #include "GPUDisplayFrontendNone.h"
 #include "GPUDisplayGUIWrapper.h"
+#include <mutex>
 using namespace o2::gpu;
 
 GPUDisplayFrontendNone::GPUDisplayFrontendNone()
@@ -28,9 +29,14 @@ int32_t GPUDisplayFrontendNone::FrontendMain()
     return 1;
   }
   do {
-    DrawGLScene();
+    HandleUpdatesAndDrawGLScene();
     waitForFPSLimit();
-    HandleSendKeys();
-  } while (mDisplayControl != 2);
+  } while (getDisplayControl() != 2);
+  ExitDisplay();
+  {
+    std::lock_guard lock(mExitStateMutex);
+    mDisplayRunning = false;
+    mDisplayStoppedCV.notify_all();
+  }
   return 0;
 }

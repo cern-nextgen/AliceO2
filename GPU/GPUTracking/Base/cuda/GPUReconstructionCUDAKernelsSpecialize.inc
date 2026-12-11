@@ -49,14 +49,13 @@ inline void GPUCA_M_CAT(GPUReconstruction, GPUCA_GPUTYPE)::runKernelBackendTimed
 }
 
 template <>
-inline void GPUCA_M_CAT(GPUReconstruction, GPUCA_GPUTYPE)::runKernelBackendTimed<GPUTPCExtrapolationTracking, GPUTPCExtrapolationTracking::sort>(const krnlSetupTime& _xyz)
+inline void GPUCA_M_CAT(GPUReconstruction, GPUCA_GPUTYPE)::runKernelBackendTimed<GPUTPCExtrapolationTrackingSort, 0>(const krnlSetupTime& _xyz)
 {
-  const uint32_t iSector = _xyz.y.index;
-  GPUTPCTracker& trk = processors()->tpcTrackers[iSector];
-  GPUTPCTracker& trkShadow = mProcessorsShadow->tpcTrackers[iSector];
-  const size_t tempSize = GPUTPCTracker::ExtrapCandSortTempMemSize(trk.NMaxTracks());
-  GPUCommonAlgorithm::sortOnDevice(this, _xyz.x.stream, trkShadow.ExtrapCandSortedIndexToLeft(), (size_t)*trk.NExtrapCandToLeft(), GPUTPCExtrapolationCandidateRowIndex_comp(trkShadow.ExtrapCandRowIndexToLeft()), trkShadow.ExtrapCandSortTempMem(), tempSize);
-  GPUCommonAlgorithm::sortOnDevice(this, _xyz.x.stream, trkShadow.ExtrapCandSortedIndexToRight(), (size_t)*trk.NExtrapCandToRight(), GPUTPCExtrapolationCandidateRowIndex_comp(trkShadow.ExtrapCandRowIndexToRight()), trkShadow.ExtrapCandSortTempMem(), tempSize);
+  const GPUTPCTracker& tracker = processors()->tpcTrackers[_xyz.y.index];
+  const GPUTPCTracker& trackerShadow = mProcessorsShadow->tpcTrackers[_xyz.y.index];
+  const size_t tempSize = GPUTPCTracker::ExtrapolationSortTempMemSize(tracker.NMaxTracks());
+  GPUCommonAlgorithm::sortOnDevice(this, _xyz.x.stream, trackerShadow.ExtrapolationCandidatesLeft(), (size_t)*tracker.NExtrapolationCandidatesLeft(), GPUTPCExtrapolationCandidateLess(), trackerShadow.ExtrapolationSortTempMem(), tempSize);
+  GPUCommonAlgorithm::sortOnDevice(this, _xyz.x.stream, trackerShadow.ExtrapolationCandidatesRight(), (size_t)*tracker.NExtrapolationCandidatesRight(), GPUTPCExtrapolationCandidateLess(), trackerShadow.ExtrapolationSortTempMem(), tempSize);
 }
 #endif // GPUCA_SPECIALIZE_THRUST_SORTS
 
