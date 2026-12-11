@@ -141,12 +141,18 @@ jobs:
 
       - name: Analyze results
         run: |
-          env -u PYTHONHOME -u PYTHONPATH o2gpu-analyze ${ARTIFACT_DIR} > ${ARTIFACT_DIR}/analyze_report.txt
+          status=0
+          env -u PYTHONHOME -u PYTHONPATH o2gpu-analyze ${ARTIFACT_DIR} > ${ARTIFACT_DIR}/analyze_report.txt 2>&1 || status=$?
+          cat ${ARTIFACT_DIR}/analyze_report.txt
           test -f ${ARTIFACT_DIR}/optimized_params.csv
           echo "## ${{ matrix.name }} tuning result" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           sed -n '/========== TIMING RESULTS ==========/,$p' ${ARTIFACT_DIR}/analyze_report.txt >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
+          # o2gpu-analyze also exits with 1 if the tuned parameters are slower than the default ones: not an error here
+          if [ ${status} -ne 0 ] && ! grep -qx 'verdict: slowdown' ${ARTIFACT_DIR}/validation_summary.yaml; then
+            exit ${status}
+          fi
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
