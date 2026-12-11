@@ -1,0 +1,168 @@
+name: Performance Monitoring
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Newest commit to benchmark (blank = latest commit of the branch this is dispatched from)"
+        required: false
+        default: ""
+      past_commit:
+        description: "Oldest commit to benchmark (blank = same as commit, i.e. only one commit)"
+        required: false
+        default: ""
+
+jobs:
+  commits:
+    runs-on: ubuntu-latest
+    outputs:
+      commits: ${{ steps.list.outputs.commits }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: List commits
+        id: list
+        env:
+          COMMIT: ${{ inputs.commit }}
+          PAST_COMMIT: ${{ inputs.past_commit }}
+        run: |
+          # Only the branch's own history: a merge counts as one commit
+          history=$(git rev-list --first-parent HEAD)
+          resolve() {
+            local sha
+            sha=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "::error::unknown commit $1" >&2; return 1; }
+            grep -qx "$sha" <<< "$history" || { echo "::error::$1 is not on ${GITHUB_REF_NAME}" >&2; return 1; }
+            echo "$sha"
+          }
+          new=$(resolve "${COMMIT:-HEAD}")
+          old=$(resolve "${PAST_COMMIT:-$new}")
+          grep -qx "$old" <<< "$(git rev-list --first-parent "$new")" || { echo "::error::past_commit is newer than commit"; exit 1; }
+          commits=$(git rev-list --first-parent "$new" | sed -n "1,/^$old\$/p" | tac | tr '\n' ' ')
+          [ "$new" != "$old" ] || commits=$new
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+          git log --no-walk=unsorted --format='- %h %s' $commits | tee -a "$GITHUB_STEP_SUMMARY"
+
+  benchmark:
+    needs: commits
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 7200
+    container:
+      image: ${{ matrix.image }}
+      options: --cap-add=SYS_PTRACE --cap-add=PERFMON
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [nvidia-h100, nvidia-rtx6000, nvidia-l40s, amd-mi300x, amd-w7900]
+        include:
+          - name: nvidia-h100
+            runner: cern-nextgen-h100
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
+          - name: nvidia-rtx6000
+            runner: cern-nextgen-rtx6000
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
+          - name: nvidia-l40s
+            runner: cern-nextgen-l40s
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
+          - name: amd-mi300x
+            runner: cern-nextgen-mi300x
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:c1a597fd5a6c1072c75645c350273737839792c7b8107107d75b9ed82255426f
+            cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx942
+          - name: amd-w7900
+            runner: cern-nextgen-w7900
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:d2292176ae938a3cb1297c14ea95da2363946a799041b59c02553375dbab85d6
+            cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx1100
+    env:
+      WORK_DIR: /cvmfs/alice.cern.ch
+      ALIBUILD_ARCH_PREFIX: el10-x86_64/Packages
+      MODULEPATH: /cvmfs/alice.cern.ch/etc/toolchain/modulefiles/el10-x86_64:/cvmfs/alice.cern.ch/el10-x86_64/Modules/modulefiles
+      MODULES: Vc/1.4.5-3 fmt/11.1.2-3 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-10-alice4-9
+      ALICE_SOURCE_DIR: /scratch/alice
+      STANDALONE_DIR: /scratch/standalone
+      EVENTS_DIR: /scratch/events
+      TIMING_CSV: performance_${{ matrix.name }}.csv
+      WARMUP_RUNS: 2
+      STANDALONE_RUNS: 42
+      TIMING_CA_ARGS: -e single-50kHz -g --memSize 15000000000 --inputMemory 6000000000 --outputMemory 10000000000 --RTCenable --RTCcacheOutput --RTCoptConstexpr 1 --RTCoptSpecialCode 1 --seed 0 --sync --runsInit 0 --PROCresetTimers 1 --PROCdebugMarkdown 1
+
+    name: ${{ matrix.name }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Create Directories and Copy Source
+        run: |
+          mkdir -p ${ALICE_SOURCE_DIR}
+          cp -r ${GITHUB_WORKSPACE}/. ${ALICE_SOURCE_DIR}/
+
+      - name: Download Files
+        run: |
+          mkdir -p ${EVENTS_DIR}
+          curl -fL --retry 3 -o ${EVENTS_DIR}/single-50kHz.tar.xz https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75/events/single-50kHz.tar.xz
+          tar -xf ${EVENTS_DIR}/single-50kHz.tar.xz -C ${EVENTS_DIR}
+          rm ${EVENTS_DIR}/single-50kHz.tar.xz
+
+      - name: Benchmark all commits
+        run: |
+          source /etc/profile.d/modules.sh
+          module load ${MODULES}
+          echo "commit,wall_time_us" > ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          build() {
+            mkdir -p ${STANDALONE_DIR} && ln -sfn ${EVENTS_DIR} ${STANDALONE_DIR}/events &&
+              cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/ &&
+              cmake --build ${STANDALONE_DIR}/build --target install -j 8
+          }
+          failed=0
+          previous=""
+          # The build is kept from one commit to the next, so that only what changed is compiled again
+          for commit in ${{ needs.commits.outputs.commits }}; do
+            echo "::group::${commit}"
+            wall_time=""
+            built=""
+            if git -C ${ALICE_SOURCE_DIR} checkout --quiet --force ${commit}; then
+              # Cached CMake settings could differ from a fresh build, so start over if the CMake files changed
+              if [ -n "${previous}" ] && git -C ${ALICE_SOURCE_DIR} diff --name-only ${previous} ${commit} | grep -E '(^|/)CMakeLists\.txt$|\.cmake$'; then
+                rm -rf ${STANDALONE_DIR}
+              fi
+              previous=${commit}
+              fresh=""
+              [ -d ${STANDALONE_DIR}/build ] || fresh=1
+              if build; then
+                built=1
+              elif [ -z "${fresh}" ]; then
+                echo "Incremental build failed, building from scratch"
+                rm -rf ${STANDALONE_DIR}
+                if build; then built=1; fi
+              fi
+              [ -n "${built}" ] || rm -rf ${STANDALONE_DIR}
+            fi
+            # ca appends to timing.csv, and no RTC compiled kernel should be reused
+            rm -rf ${STANDALONE_DIR}/rtccache ${STANDALONE_DIR}/timing.csv
+            if [ -n "${built}" ] &&
+              (cd ${STANDALONE_DIR} && ./ca ${TIMING_CA_ARGS} --runs $(( STANDALONE_RUNS + WARMUP_RUNS )) --debug 1 --PROCdebugCSV timing.csv > run.log 2>&1 || { tail -n 50 run.log; false; }); then
+              # Elapsed time ("total (us)") of the Wall row, averaged over the runs after the warmup
+              wall_time=$(python3 -c 'import csv, os, statistics; times = [float(row["total (us)"]) for row in csv.DictReader(open(os.environ["STANDALONE_DIR"] + "/timing.csv")) if row["name"] == "Wall"]; print(round(statistics.mean(times[int(os.environ["WARMUP_RUNS"]):])))') || true
+            fi
+            echo "::endgroup::"
+            if [ -z "${wall_time}" ]; then
+              echo "::error::${commit} could not be benchmarked"
+              failed=1
+            fi
+            echo "${commit},${wall_time}" >> ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          done
+          cat ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          exit ${failed}
+
+      - name: Upload Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-${{ matrix.name }}
+          path: ${{ env.TIMING_CSV }}
