@@ -44,7 +44,7 @@ on:
 jobs:
   autotune:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 1440
+    timeout-minutes: 2880
     container:
       image: ${{ matrix.image }}
       options: --cap-add=SYS_PTRACE --cap-add=PERFMON
