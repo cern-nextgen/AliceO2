@@ -11,7 +11,7 @@ events_root=$(realpath -m "${O2_EVENTS_DIR:-/root/standalone/events}")
 default_reference=$(realpath -m "${O2_REFERENCE:-/root/alice/o2-simple-GPU.out}")
 download_dir=$(realpath -m "${O2_DOWNLOAD_DIR:-/scratch}")
 download_url=https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75
-modules="ninja/fortran-v1.11.1.g9-15 Vc/1.4.5-10 boost/v1.83.0-alice2-57 fmt/11.1.2-14 CMake/v3.31.6-10 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-04-alice9-15 ONNXRuntime/v1.22.0-71 GLFW/3.3.2-25"
+modules="Vc/1.4.5-3 fmt/11.1.2-3 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-10-alice4-9"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -26,7 +26,7 @@ download() {
   mv "$2.part" "$2"
 }
 
-# download_events <o2-simple|50kHz>
+# download_events <name of an archive on the server>
 download_events() {
   local target=$download_dir/events/$1 tmp
   [[ -d $target ]] && return
@@ -46,7 +46,7 @@ if [[ $mode == verify ]]; then
   events=o2-simple
   mem_size=6000000000
 else
-  events=50kHz
+  events=single-50kHz
   mem_size=""
 fi
 reference=""
@@ -70,7 +70,7 @@ done
 
 detected=$(bash "$script_dir/detect_backend.sh" "${detect_args[@]}") || fail "backend detection"
 eval "$detected"
-# The CPU benchmark needs a much larger pool, up to 28 GB were measured for 50kHz
+# The CPU benchmark needs a much larger pool, up to 28 GB were measured for single-50kHz
 if [[ -z $mem_size ]]; then
   [[ $BACKEND == cpu ]] && mem_size=32000000000 || mem_size=9000000000
 fi
@@ -81,7 +81,7 @@ if [[ $events == */* ]]; then
 else
   events=$events_root/$events
 fi
-if [[ ! -d $events && ($events_name == o2-simple || $events_name == 50kHz) ]]; then
+if [[ ! -d $events && $events_name =~ ^(o2-simple|single-50kHz|20kHz|30kHz|50kHz)$ ]]; then
   download_events "$events_name"
   events=$download_dir/events/$events_name
 fi

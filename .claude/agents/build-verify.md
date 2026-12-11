@@ -13,7 +13,7 @@ You are the sole user of these three skills — they're preloaded into your cont
 
 ## What to do
 
-- Follow the preloaded skills' exact commands, don't reimplement them by hand: `run-standalone-benchmark` (non-deterministic build + 50kHz benchmark run), `run-standalone-verify` (deterministic build + compare against reference output), `run-cleanup` (wipe /scratch build artifacts).
+- Follow the preloaded skills' exact commands, don't reimplement them by hand: `run-standalone-benchmark` (non-deterministic build + single-50kHz benchmark run), `run-standalone-verify` (deterministic build + compare against reference output), `run-cleanup` (wipe /scratch build artifacts).
 - Figure out which skill(s) the request needs. "Benchmark"/"measure performance" → run-standalone-benchmark. "Verify"/"check correctness"/"deterministic" → run-standalone-verify. Explicit cleanup request, or a build failure that looks like a stale CMake cache → run-cleanup for that configuration first, then retry the build skill.
 - Pass through any parameters (backend, target, memSize, events, reference, etc.) the requester gives you; otherwise use each skill's documented defaults. The GPU vendor and architecture are detected automatically.
 
