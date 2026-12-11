@@ -152,3 +152,30 @@ jobs:
         with:
           name: performance-${{ matrix.name }}
           path: ${{ env.TIMING_CSV }}
+
+  plot:
+    needs: [commits, benchmark]
+    # Also plot if some benchmark jobs failed. The CSV files are already stored at this point.
+    if: ${{ !cancelled() && needs.commits.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Download the CSV files of all GPUs
+        uses: actions/download-artifact@v7
+        with:
+          pattern: performance-*
+          path: artifacts
+
+      - name: Plot
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install --quiet matplotlib
+          venv/bin/python .github/scripts/plot_performance.py $(find artifacts -name 'performance_*.csv') --out-dir plots
+
+      - name: Upload Plots
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-plots
+          path: plots/*.png
