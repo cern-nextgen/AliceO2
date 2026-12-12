@@ -163,6 +163,17 @@ jobs:
             ${{ env.ARTIFACT_DIR }}/optimized_params.csv
             ${{ env.ARTIFACT_DIR }}/baseParams.h
 
+      - name: Show disk state of a failed run
+        if: failure()
+        run: df -h /scratch; ls -la ${ARTIFACT_DIR}; du -sh ${ARTIFACT_DIR}/logs/*
+
+      - name: Upload logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}-tuning-logs
+          path: ${{ env.ARTIFACT_DIR }}/logs
+
   merge-results:
     needs: autotune
     if: ${{ !cancelled() }}
