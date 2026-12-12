@@ -1,16 +1,24 @@
 name: Performance Monitoring
 
 on:
-  workflow_dispatch:
-    inputs:
-      commit:
-        description: "Newest commit to benchmark (blank = latest commit of the branch this is dispatched from)"
-        required: false
-        default: ""
-      past_commit:
-        description: "Oldest commit to benchmark (blank = same as commit, i.e. only one commit)"
-        required: false
-        default: ""
+  push:
+    branches: [ngt-ci-pipeline]
+    # Same paths as BUILD_PATHS below
+    paths:
+      - 'GPU/**'
+      - 'Common/**'
+      - 'DataFormats/**'
+      - 'dependencies/**'
+      - 'Framework/Foundation/3rdparty/**'
+      - 'Detectors/Base/**'
+      - 'Detectors/Raw/**'
+      - 'Detectors/ITSMFT/common/**'
+      - 'Detectors/ITSMFT/ITS/**'
+      - 'Detectors/TOF/base/**'
+      - 'Detectors/TPC/base/**'
+      - 'Detectors/TPC/reconstruction/**'
+      - 'Detectors/TRD/base/**'
+      - '!**/*.md'
 
 jobs:
   commits:
@@ -26,22 +34,15 @@ jobs:
       - name: List commits
         id: list
         env:
-          COMMIT: ${{ inputs.commit }}
-          PAST_COMMIT: ${{ inputs.past_commit }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          # All commits of the branch, including those that came in through merges
-          history=$(git rev-list HEAD)
-          resolve() {
-            local sha
-            sha=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "::error::unknown commit $1" >&2; return 1; }
-            grep -qx "$sha" <<< "$history" || { echo "::error::$1 is not on ${GITHUB_REF_NAME}" >&2; return 1; }
-            echo "$sha"
-          }
-          new=$(resolve "${COMMIT:-HEAD}")
-          old=$(resolve "${PAST_COMMIT:-$new}")
-          git merge-base --is-ancestor "$old" "$new" || { echo "::error::past_commit is not an ancestor of commit"; exit 1; }
-          # Ancestors before descendants, otherwise by commit date
-          commits="$old $(git rev-list --date-order --reverse "$old..$new" | tr '\n' ' ')"
+          # All commits brought in by this push, ancestors before descendants
+          if git cat-file -e "${BEFORE}^{commit}" 2> /dev/null; then
+            commits=$(git rev-list --date-order --reverse "${BEFORE}..${GITHUB_SHA}" | tr '\n' ' ')
+          else
+            commits="" # new branch or force push
+          fi
+          commits=${commits:-${GITHUB_SHA}}
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
           git log --no-walk=unsorted --format='- %h %s' $commits | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -161,30 +162,4 @@ jobs:
         with:
           name: performance-${{ matrix.name }}
           path: ${{ env.TIMING_CSV }}
-
-  plot:
-    needs: [commits, benchmark]
-    # Also plot if some benchmark jobs failed. The CSV files are already stored at this point.
-    if: ${{ !cancelled() && needs.commits.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-
-      - name: Download the CSV files of all GPUs
-        uses: actions/download-artifact@v7
-        with:
-          pattern: performance-*
-          path: artifacts
-
-      - name: Plot
-        run: |
-          python3 -m venv venv
-          venv/bin/pip install --quiet matplotlib
-          venv/bin/python .github/scripts/plot_performance.py $(find artifacts -name 'performance_*.csv') --out-dir plots
-
-      - name: Upload Plots
-        uses: actions/upload-artifact@v7
-        with:
-          name: performance-plots
-          path: plots/*.png
+          retention-days: 90
