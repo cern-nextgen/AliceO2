@@ -128,9 +128,13 @@ jobs:
               wall_time="no change"
             else
               rm -rf ${STANDALONE_DIR}
-              mkdir -p ${STANDALONE_DIR}
+              mkdir -p ${STANDALONE_DIR}/build
               ln -s ${EVENTS_DIR} ${STANDALONE_DIR}/events
+              # Build every commit with the config.cmake of this branch, dev ignores the cmake options
+              cp ${GITHUB_WORKSPACE}/GPU/GPUTracking/Standalone/cmake/config.cmake ${STANDALONE_DIR}/build/
               if git -C ${ALICE_SOURCE_DIR} checkout --quiet --force ${commit} &&
+                # Newer ROCm rejects GPUdii() on kernels that are instantiated with GPUdni()
+                (cd ${ALICE_SOURCE_DIR}/GPU/GPUTracking && sed -i -E 's/^GPUdii\(\) (void (GPUTPCGMMergerMergeBorders|GPUTrackingRefitKernel|GPUTRDTrackerKernels)::Thread\()/GPUd() \1/' Merger/GPUTPCGMMergerGPU.cxx Refit/GPUTrackingRefitKernel.cxx TRDTracking/GPUTRDTrackerKernels.cxx) &&
                 cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/ &&
                 cmake --build ${STANDALONE_DIR}/build --target install -j 32 &&
                 (cd ${STANDALONE_DIR} && ./ca ${TIMING_CA_ARGS} --runs $(( STANDALONE_RUNS + WARMUP_RUNS )) --debug 0 > run.log 2>&1 || { tail -n 50 run.log; false; }); then
