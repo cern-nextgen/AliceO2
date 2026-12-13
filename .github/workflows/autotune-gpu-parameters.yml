@@ -128,6 +128,8 @@ jobs:
 
       - name: Run autotuner
         run: |
+          # A crashing trial would otherwise leave a GPU core dump of many GB and fill the disk
+          ulimit -c 0
           if [ "${{ inputs.step }}" = "all" ]; then
             TUNE_SPACE_DIR=${AUTOTUNER_DIR}/O2GPU_autotuner/tune_spaces
           else
