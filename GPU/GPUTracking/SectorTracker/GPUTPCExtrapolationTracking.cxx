@@ -103,14 +103,20 @@ GPUd() int32_t GPUTPCExtrapolationTracking::PerformExtrapolationTrackingRun(GPUT
 }
 
 template <>
-GPUdii() void GPUTPCExtrapolationTracking::Thread<0>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() processors, int32_t iSectorLeft, int32_t iSectorRight)
+GPUdii() void GPUTPCExtrapolationTracking::Thread<0>(int32_t nBlocks, int32_t nThreads, int32_t iBlock, int32_t iThread, GPUsharedref() GPUSharedMemory& smem, processorType& GPUrestrict() processors)
 {
-  const bool isLeftToRight = (iBlock % 2) == 0;
-  const int32_t iBlockLocal = iBlock / 2;
-  const int32_t nBlocksLocal = (nBlocks + (isLeftToRight ? 1 : 0)) / 2;
+  // Each block handles the candidates entering one target sector from one of its two neighbours
+  constexpr int32_t nGroups = 2 * GPUTPCGeometry::NSECTORS;
+  constexpr int32_t nSectorsPerSide = GPUTPCGeometry::NSECTORS / 2;
+  const int32_t iGroup = iBlock % nGroups;
+  const bool isLeftToRight = (iGroup % 2) == 0;
+  const int32_t iTarget = iGroup / 2;
+  const int32_t iSource = (iTarget + nSectorsPerSide + (isLeftToRight ? -1 : 1)) % nSectorsPerSide + (iTarget < nSectorsPerSide ? 0 : nSectorsPerSide);
+  const int32_t iBlockLocal = iBlock / nGroups;
+  const int32_t nBlocksLocal = (nBlocks + nGroups - 1 - iGroup) / nGroups;
 
-  GPUTPCTracker& GPUrestrict() source = processors.tpcTrackers[isLeftToRight ? iSectorLeft : iSectorRight];
-  GPUTPCTracker& GPUrestrict() target = processors.tpcTrackers[isLeftToRight ? iSectorRight : iSectorLeft];
+  GPUTPCTracker& GPUrestrict() source = processors.tpcTrackers[iSource];
+  GPUTPCTracker& GPUrestrict() target = processors.tpcTrackers[iTarget];
   const uint32_t nCandidates = isLeftToRight ? *source.NExtrapolationCandidatesRight() : *source.NExtrapolationCandidatesLeft();
   GPUglobalref() const int32_t* GPUrestrict() candidates = isLeftToRight ? source.ExtrapolationCandidatesRight() : source.ExtrapolationCandidatesLeft();
   const float angle = (isLeftToRight ? 1.f : -1.f) * source.Param().dAlpha;
