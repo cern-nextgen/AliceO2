@@ -19,6 +19,15 @@ on:
       - 'Detectors/TPC/reconstruction/**'
       - 'Detectors/TRD/base/**'
       - '!**/*.md'
+  # Benchmarks the commits of from..to (the workflow file of the branch it is dispatched from is used), e.g. to repeat a range after changing this file
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Benchmark the commits after this one (exclusive); blank = only the commit given as to"
+        default: ""
+      to:
+        description: "Last commit to benchmark; blank = the head of the branch this is dispatched from"
+        default: ""
 
 jobs:
   commits:
@@ -34,22 +43,24 @@ jobs:
       - name: List commits
         id: list
         env:
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ github.event.before || inputs.from }}
+          TO: ${{ inputs.to || github.sha }}
         run: |
-          # All commits brought in by this push, ancestors before descendants
+          TO=$(git rev-parse --verify "${TO}^{commit}")
+          # All commits brought in by this push (or in from..to), ancestors before descendants
           if git cat-file -e "${BEFORE}^{commit}" 2> /dev/null; then
-            commits=$(git rev-list --date-order --reverse "${BEFORE}..${GITHUB_SHA}" | tr '\n' ' ')
+            commits=$(git rev-list --date-order --reverse "${BEFORE}..${TO}" | tr '\n' ' ')
           else
-            commits="" # new branch or force push
+            commits="" # new branch, force push or no from
           fi
-          commits=${commits:-${GITHUB_SHA}}
+          commits=${commits:-${TO}}
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
           git log --no-walk=unsorted --format='- %h %s' $commits | tee -a "$GITHUB_STEP_SUMMARY"
 
   benchmark:
     needs: commits
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 7200
+    timeout-minutes: 2880
     container:
       image: ${{ matrix.image }}
     strategy:
