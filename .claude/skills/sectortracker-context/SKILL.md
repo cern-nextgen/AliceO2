@@ -23,7 +23,7 @@ Scope: `GPU/GPUTracking/SectorTracker/`, specifically `GPUTPCTrackletConstructor
 - `GPU/GPUTracking/Base/GPUReconstructionKernelMacros.h` — turns the CSV's `[blockSize, minBlocksPerCU]` into the actual `__launch_bounds__(...)` on each kernel. NVIDIA passes the CSV value straight through; AMD/HIP converts it via `GPUCA_MIN_WARPS_PER_EU` (HIP's second `__launch_bounds__` argument means "min warps per EU", not "min blocks per SM").
 - `GPU/GPUTracking/Base/hip/GPUReconstructionHIPGenRTC.cxx` (and the CUDA sibling `GPUReconstructionCUDAGenRTC.cxx`) — where `GPUCA_WARP_SIZE`/`par_AMD_EUS_PER_CU` get injected at HIP RTC time.
 
-## Thesis — David Rohr, `/shared/backupO2/Diplomarbeit_David_Rohr.pdf` (127 PDF pages)
+## Thesis — David Rohr, `/shared/gpu-notes/Diplomarbeit_David_Rohr.pdf` (127 PDF pages)
 
 **Don't re-render the PDF for the sections below — read [thesis-excerpts.md](/shared/gpu-notes/thesis-excerpts.md) instead**, a one-time distillation of exactly these sections in plain text, with notes on which parts are timeless theory vs. obsolete GT200-era hardware numbers. Only go back to the raw PDF for a section not covered there, or to double-check a direct quote.
 
