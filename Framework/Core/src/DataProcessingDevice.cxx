@@ -1216,7 +1216,19 @@ void DataProcessingDevice::Run()
   auto* poolSizeEnv = getenv("DPL_THREADPOOL_SIZE");
   bool dplEnableMultithreding = poolSizeEnv && std::atoi(poolSizeEnv) > 0;
 
-  while (state.transitionHandling != TransitionHandlingState::Expired) {
+  // A stream runs doRun on a pool thread and its completion is dispatched on
+  // this loop. Leaving while one is in flight lets FairMQ tear down the
+  // channels under a send which has not finished with them.
+  auto anyStreamRunning = [this]() {
+    return std::any_of(mStreams.begin(), mStreams.end(), [](TaskStreamInfo const& stream) { return stream.running; });
+  };
+
+  // The transition expires in the middle of the body, and what follows it still
+  // matters to a stream which is finishing: the asynchronous queue is drained
+  // down there, and that is how the oldest possible timeslice goes out. So keep
+  // going round rather than breaking out and waiting outside, which would run
+  // the completions but none of the work they queue.
+  while (state.transitionHandling != TransitionHandlingState::Expired || anyStreamRunning()) {
     if (state.nextFairMQState.empty() == false) {
       (void)this->ChangeState(state.nextFairMQState.back());
       state.nextFairMQState.pop_back();
@@ -1352,7 +1364,7 @@ void DataProcessingDevice::Run()
     using o2::monitoring::tags::Value;
     // We have an empty stream, let's check if we have enough
     // resources for it to run something
-    if (streamRef.index != -1) {
+    if (streamRef.index != -1 && state.transitionHandling != TransitionHandlingState::Expired) {
       // Synchronous execution of the callbacks. This will be moved in the
       // moved in the on_socket_polled once we have threading in place.
       uv_work_t& handle = mHandles[streamRef.index];
@@ -1550,7 +1562,9 @@ void DataProcessingDevice::doPrepare(ServiceRegistryRef ref)
     O2_SIGNPOST_END(device, dpid, "do_prepare", "Nothing to poll. Waiting for next iteration.");
     return;
   }
-  auto currentOldest = state.inputChannelInfos[pollOrder.front()].oldestForChannel;
+  // A completed channel with nothing left to relay will not send anything anymore, so it must not hold back the others.
+  auto oldestRunning = std::ranges::find_if(pollOrder, [&infos = state.inputChannelInfos](int a) { return infos[a].state != InputChannelState::Completed || infos[a].parts.Size(); });
+  auto currentOldest = state.inputChannelInfos[oldestRunning != pollOrder.end() ? *oldestRunning : pollOrder.front()].oldestForChannel;
   auto currentNewest = state.inputChannelInfos[pollOrder.back()].oldestForChannel;
   auto delta = currentNewest.value - currentOldest.value;
   O2_SIGNPOST_EVENT_EMIT(device, dpid, "do_prepare", "Oldest possible timeframe range %" PRIu64 " => %" PRIu64 " delta %" PRIu64,
@@ -1729,8 +1743,27 @@ void DataProcessingDevice::doRun(ServiceRegistryRef ref)
 
     bool shouldProcess = DataProcessingHelpers::hasOnlyGenerated(spec) == false;
 
-    while (DataProcessingDevice::tryDispatchComputation(ref, streamContext.completed) && shouldProcess) {
-      relayer.processDanglingInputs(context.expirationHandlers, ServiceRegistryRef{*context.registry}, false);
+    auto& decongestion = ref.get<DecongestionService>();
+    while (true) {
+      while (DataProcessingDevice::tryDispatchComputation(ref, streamContext.completed, true) && shouldProcess) {
+        relayer.processDanglingInputs(context.expirationHandlers, ServiceRegistryRef{*context.registry}, false);
+      }
+      // No input can arrive anymore, so an ordered consumer must not wait for the timeslices it misses.
+      if (!shouldProcess || !decongestion.orderedCompletionPolicyActive) {
+        break;
+      }
+      auto& index = ref.get<TimesliceIndex>();
+      auto oldest = std::numeric_limits<int64_t>::max();
+      for (size_t si = 0; si < index.size(); si++) {
+        if (index.isValid(TimesliceSlot{si})) {
+          oldest = std::min(oldest, (int64_t)VariableContextHelpers::getTimeslice(index.getVariablesForSlot(TimesliceSlot{si})).value);
+        }
+      }
+      if (oldest == std::numeric_limits<int64_t>::max() || oldest <= decongestion.nextTimeslice) {
+        break;
+      }
+      DataProcessingHelpers::skipTimeslices(ref, std::exchange(decongestion.nextTimeslice, oldest), oldest);
+      index.rescan();
     }
 
     auto& timingInfo = ref.get<TimingInfo>();
@@ -2115,6 +2148,11 @@ void DataProcessingDevice::handleData(ServiceRegistryRef ref, InputChannelInfo& 
     }
     auto it = std::remove_if(parts.fParts.begin(), parts.fParts.end(), [](auto& msg) -> bool { return msg.get() == nullptr; });
     parts.fParts.erase(it, parts.end());
+    // Once completed with nothing left to relay, the channel no longer holds back the oldest possible input.
+    if (info.channelType == ChannelAccountingType::DPL && info.state == InputChannelState::Completed && parts.Size() == 0) {
+      auto& context = ref.get<DataProcessorContext>();
+      context.domainInfoUpdatedCallback(ref, info.oldestForChannel.value, info.id);
+    }
     if (parts.fParts.size()) {
       LOG(debug) << parts.fParts.size() << " messages backpressured";
     }
@@ -2186,7 +2224,7 @@ void update_maximum(std::atomic<T>& maximum_value, T const& value) noexcept
 }
 } // namespace
 
-bool DataProcessingDevice::tryDispatchComputation(ServiceRegistryRef ref, std::vector<DataRelayer::RecordAction>& completed)
+bool DataProcessingDevice::tryDispatchComputation(ServiceRegistryRef ref, std::vector<DataRelayer::RecordAction>& completed, bool drainingAtEndOfStream)
 {
   auto& context = ref.get<DataProcessorContext>();
   LOGP(debug, "DataProcessingDevice::tryDispatchComputation");
@@ -2620,7 +2658,7 @@ bool DataProcessingDevice::tryDispatchComputation(ServiceRegistryRef ref, std::v
   O2_SIGNPOST_END(device, sid, "device", "Start processing ready actions");
 
   // We now broadcast the end of stream if it was requested
-  if (state.streaming == StreamingState::EndOfStreaming) {
+  if (state.streaming == StreamingState::EndOfStreaming && !drainingAtEndOfStream) {
     LOGP(detail, "Broadcasting end of stream");
     for (auto& channel : spec.outputChannels) {
       DataProcessingHelpers::sendEndOfStream(ref, channel);
