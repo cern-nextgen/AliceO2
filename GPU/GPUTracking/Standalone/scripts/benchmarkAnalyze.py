@@ -15,9 +15,10 @@
 #   allkernels: keep kernels whose maximum is below SMALL_FRACTION_KERNELS of the pipeline time
 #   minKernelTime=n: keep kernels whose maximum is at least n us instead (overrides the fraction)
 #   kernelFilter=xxx: keep only kernels whose name contains xxx
-#   allcommits: keep commits whose compilation failed, whose runs all failed (neither QA nor timing results), or that compiled nothing (nochange.txt)
+#   allcommits: keep commits whose compilation failed, whose runs all failed (neither QA nor timing results), or that compiled nothing (nochange.txt); explicitly skipped commits (folder with skipped.txt) are always dropped
 #   noqa: no QA columns (incl. the QA tracks) and QA plots
 #   nokernels: no kernel columns and kernel plot
+#   listmissing: print author date, hash and the first 150 characters of the message of all commits of the range without result folder (or still running)
 # Processes the folders RESULT_DIR/benchmarkResults/<hash>/ (created by benchmarkCommits.py) of the commits in the range FIRST_COMMIT..LAST_COMMIT (both included, any git revisions of GIT_REPO, one must be an ancestor of the other),
 # ordered as benchmarkCommits.py processes them: ancestors before descendants, commits without such a relation (only with merges) by commit date.
 # Needs matplotlib (available in the environment of prepare.sh). Writes RESULT_DIR/benchmarkPlots.html (interactive), RESULT_DIR/benchmarkPlot_<plot>.pdf,
@@ -58,7 +59,7 @@ SMALL_FRACTION_KERNELS = 0.001
 TOP_PIPELINE, TOP_OTHER = 0.95, 0.9  # Fraction of the plot height reached by the maximum of the pipeline time / of the steps or kernels with the pipeline time on the second axis
 MESSAGE_WIDTH = "30em"  # Display width of the commit message column in the table, longer messages are cut with "..." by the browser
 PLOT_KERNELS = 10  # Number of slowest kernels (in table order) in the kernel plot
-OPTIONS = ("allsteps", "allkernels", "allcommits", "minKernelTime=", "kernelFilter=", "noqa", "nokernels")
+OPTIONS = ("allsteps", "allkernels", "allcommits", "minKernelTime=", "kernelFilter=", "noqa", "nokernels", "listmissing")
 
 # QA values taken from qa.txt: (column name, regex with the value as group 1, +1 if higher is better, -1 if lower is better, 0 neutral, threshold category)
 # Eff / clone / fake: the first number of the QA Stats line, the average over the pt bins (the number in brackets is the ratio of the sums over all tracks)
@@ -112,6 +113,9 @@ def readLines(path):
 
 def parseCommit(d):
     r = {"pipeline": {}, "qa": {}, "qaTracks": None, "steps": {}, "kernels": {}, "status": ""}
+    if os.path.exists(os.path.join(d, "skipped.txt")):
+        r["status"] = "skipped"
+        return r
     if os.path.exists(os.path.join(d, "compilation.failed")):
         r["status"] = "compilation failed"
         return r
@@ -474,6 +478,10 @@ def main():
     position = {h: i for i, h in enumerate(history)}  # Commit number: position in the git history of the range, also counting commits without results or dropped ones
     dates = {h: m for h, m in history.items() if os.path.isdir(os.path.join(resultDir, h)) and not os.path.exists(os.path.join(resultDir, h, "running.tmp"))}  # running.tmp: commit still being benchmarked
     print("%d commits in range, %d with results" % (len(history), len(dates)))
+    if "listmissing" in options:
+        for h, m in history.items():
+            if h not in dates:
+                print("%s %s %s%s" % (m[0], h, m[2][:150], " (running.tmp)" if os.path.isdir(os.path.join(resultDir, h)) else ""))
     results = []
     for h in dates:
         r = parseCommit(os.path.join(resultDir, h))
@@ -482,15 +490,19 @@ def main():
         r["dates"] = dates[h]
         results.append(r)
 
+    n = len(results)
+    results = [r for r in results if r["status"] != "skipped"]  # Explicitly skipped commits (skipped.txt) have no results, dropped always
+    nSkipped = n - len(results)
+    if "allcommits" in options and nSkipped:
+        print("Dropping %d commits (%d * explicitly skipped)" % (nSkipped, nSkipped))
     if "allcommits" not in options:
-        n = len(results)
         for r in results:
             if r["status"].startswith("failed") and r["qaTracks"] is None and not any(v is not None for k in ("pipeline", "qa", "steps", "kernels") for v in r[k].values()):
                 r["status"] = "no results"  # all runs failed
         nDrop = {s: sum(r["status"] == s for r in results) for s in ("compilation failed", "no results", "no change")}
         results = [r for r in results if r["status"] not in nDrop]
         if n != len(results):
-            print("Dropping %d commits (%d * compilation failed, %d * all runs failed, %d * no code changes)" % (n - len(results), *nDrop.values()))
+            print("Dropping %d commits (%d * compilation failed, %d * all runs failed, %d * no code changes, %d * explicitly skipped)" % (n - len(results), *nDrop.values(), nSkipped))
 
     pipelineNames = mergeNames(results, "pipeline")
     stepNames = mergeNames(results, "steps")

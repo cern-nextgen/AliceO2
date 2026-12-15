@@ -69,6 +69,8 @@ o2_add_library(Framework
                        src/DataProcessor.cxx
                        src/DataRelayer.cxx
                        src/SlotArena.cxx
+                       src/CompletedSlots.cxx
+                       src/OutboundQueue.cxx
                        src/DataRelayerHelpers.cxx
                        src/DataSpecUtils.cxx
                        src/DeviceConfigInfo.cxx
@@ -251,15 +253,19 @@ add_executable(o2-test-framework-core
               test/test_DataModelViews.cxx
               test/test_InputSpan.cxx
               test/test_InputSpec.cxx
+              test/test_LifetimeHelpers.cxx
               test/test_LogParsingHelpers.cxx
               test/test_Mermaid.cxx
               test/test_MessageSet.cxx
+              test/test_MultipartIngress.cxx
               test/test_OptionsHelpers.cxx
               test/test_OverrideLabels.cxx
               test/test_O2DataModelHelpers.cxx
               test/test_RootConfigParamHelpers.cxx
               test/test_ResourcesMonitoringHelpers.cxx
               test/test_Services.cxx
+              test/test_CompletedSlots.cxx
+              test/test_OutboundQueue.cxx
               test/test_SlotArena.cxx
               test/test_StringHelpers.cxx
               test/test_StaticFor.cxx

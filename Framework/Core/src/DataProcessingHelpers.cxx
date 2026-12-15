@@ -266,7 +266,7 @@ TransitionHandlingState DataProcessingHelpers::updateStateTransition(ServiceRegi
   }
 }
 
-void DataProcessingHelpers::routeForwardedMessages(FairMQDeviceProxy& proxy, std::span<fair::mq::MessagePtr>& messages, std::vector<fair::mq::Parts>& forwardedParts,
+void DataProcessingHelpers::routeForwardedMessages(FairMQDeviceProxy& proxy, std::span<fair::mq::MessagePtr> messages, std::vector<fair::mq::Parts>& forwardedParts,
                                                    const bool copyByDefault, bool consume)
 {
   O2_SIGNPOST_ID_GENERATE(sid, forwarding);
@@ -305,19 +305,23 @@ void DataProcessingHelpers::routeForwardedMessages(FairMQDeviceProxy& proxy, std
       continue;
     }
 
-    // At least one payload.
-    auto& payload = messages[pi + 1];
     // Calculate the number of messages which should be handled together
     // all in one go.
     size_t numberOfMessages = 0;
     if (dh->splitPayloadParts > 0 && dh->splitPayloadParts == dh->splitPayloadIndex) {
       // Sequence of (header, payload[0], ... , payload[splitPayloadParts - 1]) pairs belonging together.
-      numberOfMessages = dh->splitPayloadParts + 1; // one is for the header
+      numberOfMessages = size_t{dh->splitPayloadParts} + 1; // one is for the header
     } else {
       // Sequence of splitPayloadParts (header, payload) pairs belonging together.
       // In case splitPayloadParts = 0, we consider this as a single message pair
-      numberOfMessages = (dh->splitPayloadParts > 0 ? dh->splitPayloadParts : 1) * 2;
+      numberOfMessages = (dh->splitPayloadParts > 0 ? dh->splitPayloadParts : 1) * size_t{2};
     }
+    if (numberOfMessages > messages.size() - pi) {
+      LOGP(error, "DataHeader::splitPayloadParts {} does not fit in the {} messages left", dh->splitPayloadParts, messages.size() - pi);
+      break;
+    }
+    // At least one payload.
+    auto& payload = messages[pi + 1];
 
     if (payload.get() == nullptr && consume == true) {
       // If the payload is not there, it means we already
@@ -376,7 +380,7 @@ void DataProcessingHelpers::routeForwardedMessages(FairMQDeviceProxy& proxy, std
   }
 }
 
-void DataProcessingHelpers::cleanForwardedMessages(std::span<fair::mq::MessagePtr>& messages, bool consume)
+void DataProcessingHelpers::cleanForwardedMessages(std::span<fair::mq::MessagePtr> messages, bool consume)
 {
   size_t pi = 0;
   while (pi < messages.size()) {
@@ -404,19 +408,23 @@ void DataProcessingHelpers::cleanForwardedMessages(std::span<fair::mq::MessagePt
       continue;
     }
 
-    // At least one payload.
-    auto& payload = messages[pi + 1];
     // Calculate the number of messages which should be handled together
     // all in one go.
     size_t numberOfMessages = 0;
     if (dh->splitPayloadParts > 0 && dh->splitPayloadParts == dh->splitPayloadIndex) {
       // Sequence of (header, payload[0], ... , payload[splitPayloadParts - 1]) pairs belonging together.
-      numberOfMessages = dh->splitPayloadParts + 1; // one is for the header
+      numberOfMessages = size_t{dh->splitPayloadParts} + 1; // one is for the header
     } else {
       // Sequence of splitPayloadParts (header, payload) pairs belonging together.
       // In case splitPayloadParts = 0, we consider this as a single message pair
-      numberOfMessages = (dh->splitPayloadParts > 0 ? dh->splitPayloadParts : 1) * 2;
+      numberOfMessages = (dh->splitPayloadParts > 0 ? dh->splitPayloadParts : 1) * size_t{2};
     }
+    if (numberOfMessages > messages.size() - pi) {
+      LOGP(error, "DataHeader::splitPayloadParts {} does not fit in the {} messages left", dh->splitPayloadParts, messages.size() - pi);
+      break;
+    }
+    // At least one payload.
+    auto& payload = messages[pi + 1];
 
     if (payload.get() == nullptr && consume == true) {
       // If the payload is not there, it means we already
@@ -431,14 +439,14 @@ void DataProcessingHelpers::cleanForwardedMessages(std::span<fair::mq::MessagePt
 }
 
 auto DataProcessingHelpers::routeForwardedMessageSet(FairMQDeviceProxy& proxy,
-                                                     std::vector<std::span<fair::mq::MessagePtr>>& currentSetOfInputs,
+                                                     SlotArena& currentSetOfInputs,
                                                      const bool copyByDefault, bool consume) -> std::vector<fair::mq::Parts>
 {
   // we collect all messages per forward in a map and send them together
   std::vector<fair::mq::Parts> forwardedParts(proxy.getNumForwardChannels());
 
-  for (size_t ii = 0, ie = currentSetOfInputs.size(); ii < ie; ++ii) {
-    routeForwardedMessages(proxy, currentSetOfInputs[ii], forwardedParts, copyByDefault, consume);
+  for (size_t ii = 0, ie = currentSetOfInputs.numInputs(); ii < ie; ++ii) {
+    routeForwardedMessages(proxy, currentSetOfInputs.cell(ii), forwardedParts, copyByDefault, consume);
   }
   return forwardedParts;
 };
