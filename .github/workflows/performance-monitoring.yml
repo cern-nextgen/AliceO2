@@ -55,16 +55,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [nvidia-h100, nvidia-rtx6000, nvidia-l40s, amd-mi300x, amd-w7900]
+        name: [nvidia-h100, nvidia-l40s, amd-mi300x, amd-w7900]
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
             image: &cuda_image registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
-          - name: nvidia-rtx6000
-            runner: cern-nextgen-rtx6000
-            image: *cuda_image
-            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
           - name: nvidia-l40s
             runner: cern-nextgen-l40s
             image: *cuda_image
