@@ -1,0 +1,184 @@
+name: Performance Monitoring
+
+on:
+  push:
+    branches: [ngt-ci-pipeline]
+    # Same paths as BUILD_PATHS below
+    paths:
+      - 'GPU/**'
+      - 'Common/**'
+      - 'DataFormats/**'
+      - 'dependencies/**'
+      - 'Framework/Foundation/3rdparty/**'
+      - 'Detectors/Base/**'
+      - 'Detectors/Raw/**'
+      - 'Detectors/ITSMFT/common/**'
+      - 'Detectors/ITSMFT/ITS/**'
+      - 'Detectors/TOF/base/**'
+      - 'Detectors/TPC/base/**'
+      - 'Detectors/TPC/reconstruction/**'
+      - 'Detectors/TRD/base/**'
+      - '!**/*.md'
+  # Benchmarks the commits of from..to (the workflow file of the branch it is dispatched from is used), e.g. to repeat a range after changing this file
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Benchmark the commits after this one (exclusive); blank = only the commit given as to"
+        default: ""
+      to:
+        description: "Last commit to benchmark; blank = the head of the branch this is dispatched from"
+        default: ""
+
+jobs:
+  commits:
+    runs-on: ubuntu-latest
+    outputs:
+      commits: ${{ steps.list.outputs.commits }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: List commits
+        id: list
+        env:
+          BEFORE: ${{ github.event.before || inputs.from }}
+          TO: ${{ inputs.to || github.sha }}
+        run: |
+          TO=$(git rev-parse --verify "${TO}^{commit}")
+          # All commits brought in by this push (or in from..to), ancestors before descendants
+          if git cat-file -e "${BEFORE}^{commit}" 2> /dev/null; then
+            commits=$(git rev-list --date-order --reverse "${BEFORE}..${TO}" | tr '\n' ' ')
+          else
+            commits="" # new branch, force push or no from
+          fi
+          commits=${commits:-${TO}}
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+          git log --no-walk=unsorted --format='- %h %s' $commits | tee -a "$GITHUB_STEP_SUMMARY"
+
+  benchmark:
+    needs: commits
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 2880
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [nvidia-h100, nvidia-l40s, amd-mi300x, amd-w7900]
+        include:
+          - name: nvidia-h100
+            runner: cern-nextgen-h100
+            image: &cuda_image registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
+            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
+          - name: nvidia-l40s
+            runner: cern-nextgen-l40s
+            image: *cuda_image
+            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=89
+          - name: amd-mi300x
+            runner: cern-nextgen-mi300x
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:c1a597fd5a6c1072c75645c350273737839792c7b8107107d75b9ed82255426f
+            cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx942
+          - name: amd-w7900
+            runner: cern-nextgen-w7900
+            image: registry.cern.ch/ngt-wp1.7/wp1.7-rocm-dev-almalinux10@sha256:d2292176ae938a3cb1297c14ea95da2363946a799041b59c02553375dbab85d6
+            cmake_args: -DENABLE_CUDA=0 -DENABLE_HIP=1 -DHIP_AMDGPUTARGET=gfx1100
+    env:
+      WORK_DIR: /cvmfs/alice.cern.ch
+      ALIBUILD_ARCH_PREFIX: el10-x86_64/Packages
+      MODULEPATH: /cvmfs/alice.cern.ch/etc/toolchain/modulefiles/el10-x86_64:/cvmfs/alice.cern.ch/el10-x86_64/Modules/modulefiles
+      MODULES: Vc/1.4.5-3 fmt/11.1.2-3 ms_gsl/4.2.1-3 TBB/v2022.3.0-3 ROOT/v6-36-10-alice4-9
+      ALICE_SOURCE_DIR: /scratch/alice
+      STANDALONE_DIR: /scratch/standalone
+      EVENTS_DIR: /scratch/events
+      TIMING_CSV: performance_${{ matrix.name }}.csv
+      # Repository paths read by the standalone build
+      BUILD_PATHS: >-
+        GPU Common DataFormats dependencies Framework/Foundation/3rdparty
+        Detectors/Base Detectors/Raw Detectors/ITSMFT/common Detectors/ITSMFT/ITS
+        Detectors/TOF/base Detectors/TPC/base Detectors/TPC/reconstruction Detectors/TRD/base
+      WARMUP_RUNS: 2
+      STANDALONE_RUNS: 30
+      TIMING_CA_ARGS: -e single-50kHz -g --memSize 15000000000 --inputMemory 6000000000 --outputMemory 10000000000 --RTCenable --RTCcacheOutput --RTCoptConstexpr 1 --RTCoptSpecialCode 1 --seed 0 --sync --runsInit 0 --PROCresetTimers 1
+
+    name: ${{ matrix.name }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Create Directories and Copy Source
+        run: |
+          mkdir -p ${ALICE_SOURCE_DIR}
+          cp -r ${GITHUB_WORKSPACE}/. ${ALICE_SOURCE_DIR}/
+
+      - name: Download Files
+        run: |
+          mkdir -p ${EVENTS_DIR}
+          curl -fL --retry 3 -o ${EVENTS_DIR}/single-50kHz.tar.xz https://cernbox.cern.ch/remote.php/dav/public-files/SfYXgQOHFga2w75/events/single-50kHz.tar.xz
+          tar -xf ${EVENTS_DIR}/single-50kHz.tar.xz -C ${EVENTS_DIR}
+          rm ${EVENTS_DIR}/single-50kHz.tar.xz
+
+      - name: Benchmark all commits
+        run: |
+          source /etc/profile.d/modules.sh
+          module load ${MODULES}
+          ulimit -c 0 # a GPU memory fault can write core dumps of tens of GB
+          echo "commit,wall_time_us" > ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          failed=0
+          measured="" # last commit with a measured time
+          for commit in ${{ needs.commits.outputs.commits }}; do
+            echo "::group::${commit}"
+            wall_time=""
+            # stderr of the build, kept only if the build fails
+            build_log=${GITHUB_WORKSPACE}/build_${{ matrix.name }}_${commit}.log
+            # If nothing used by the standalone build changed since the last measured commit, the build would be the same
+            if [ -n "${measured}" ] && git -C ${ALICE_SOURCE_DIR} diff --quiet ${measured} ${commit} -- ${BUILD_PATHS} ':(exclude,glob)**/*.md'; then
+              wall_time="no change"
+            else
+              rm -rf ${STANDALONE_DIR}
+              mkdir -p ${STANDALONE_DIR}/build
+              ln -s ${EVENTS_DIR} ${STANDALONE_DIR}/events
+              # Build every commit with the config.cmake of this branch, dev ignores the cmake options
+              cp ${GITHUB_WORKSPACE}/GPU/GPUStandalone/cmake/config.cmake ${STANDALONE_DIR}/build/
+              if { { git -C ${ALICE_SOURCE_DIR} checkout --quiet --force ${commit} &&
+                # Newer ROCm rejects GPUdii() on kernels that are instantiated with GPUdni(); the directory layout depends on whether the commit predates the GPU restructuring
+                (cd ${ALICE_SOURCE_DIR}/GPU && if [ -d GPUStandalone ]; then kernel_files="TPCMerger/GPUTPCGMMergerGPU.cxx TPCRefit/GPUTrackingRefitKernel.cxx TRDTracking/GPUTRDTrackerKernels.cxx"; else kernel_files="GPUTracking/Merger/GPUTPCGMMergerGPU.cxx GPUTracking/Refit/GPUTrackingRefitKernel.cxx GPUTracking/TRDTracking/GPUTRDTrackerKernels.cxx"; fi && sed -i -E 's/^GPUdii\(\) (void (GPUTPCGMMergerMergeBorders|GPUTrackingRefitKernel|GPUTRDTrackerKernels)::Thread\()/GPUd() \1/' ${kernel_files}) &&
+                cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/$([ -d ${ALICE_SOURCE_DIR}/GPU/GPUStandalone ] && echo GPUStandalone || echo GPUTracking/Standalone)/ &&
+                cmake --build ${STANDALONE_DIR}/build --target install -j 32; } > /dev/null 2> ${build_log} && rm -f ${build_log}; } &&
+                (cd ${STANDALONE_DIR} && ./ca ${TIMING_CA_ARGS} --runs $(( STANDALONE_RUNS + WARMUP_RUNS )) --debug 0 2>&1 | tee run.log; exit ${PIPESTATUS[0]}); then
+                # Average of the wall times printed by ca, without the warmup runs
+                wall_time=$(awk -v warmup=${WARMUP_RUNS} '/Total Wall Time:/ && ++n > warmup { sub(/.*Total Wall Time: */, ""); sum += $1; m++ } END { if (m) printf "%.0f", sum / m }' ${STANDALONE_DIR}/run.log)
+              fi
+            fi
+            echo "::endgroup::"
+            if [ -z "${wall_time}" ]; then
+              echo "::error::${commit} could not be benchmarked"
+              failed=1
+              measured=""
+            elif [ "${wall_time}" != "no change" ]; then
+              measured=${commit}
+            fi
+            echo "${commit},${wall_time}" >> ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          done
+          cat ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          exit ${failed}
+
+      - name: Upload Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-${{ matrix.name }}
+          path: ${{ env.TIMING_CSV }}
+          retention-days: 90
+
+      - name: Upload Logs of Failed Commits
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-logs-${{ matrix.name }}
+          path: build_${{ matrix.name }}_*.log
+          if-no-files-found: ignore
+          retention-days: 14

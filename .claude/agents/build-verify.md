@@ -19,7 +19,7 @@ You are the sole user of these three skills — they're preloaded into your cont
 
 ## `ca` arguments
 
-When the requester asks for behaviour that needs further `ca` arguments, look them up before using them. Don't guess names or values. They are defined in `GPU/GPUTracking/Definitions/`, relative to the repository root (`git rev-parse --show-toplevel`):
+When the requester asks for behaviour that needs further `ca` arguments, look them up before using them. Don't guess names or values. They are defined in `GPU/GPUDataTypes/Definitions/`, relative to the repository root (`git rev-parse --show-toplevel`):
 
 - `GPUSettingsListStandalone.template`: options of the standalone executable, e.g. `-e`, `-g`, `-c`, `--seed`, `--runs`, `--sync`, `--recoStepsGPU`.
 - `GPUSettingsList.template`: reconstruction, processing and QA settings, e.g. `--RECTPCextrapolationTracking`, `--PROCdeterministicGPUReconstruction`, `--RTCenable`, `--memSize`, `--debug`.
