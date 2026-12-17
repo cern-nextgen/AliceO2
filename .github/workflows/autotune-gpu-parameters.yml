@@ -113,7 +113,7 @@ jobs:
           source /etc/profile.d/modules.sh
           module load ${MODULES}
           mkdir -p ${STANDALONE_DIR}
-          cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/
+          cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=OFF -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUStandalone/
           cmake --build ${STANDALONE_DIR}/build --target install -j 8
 
       - name: Install O2GPU-autotuner
@@ -190,11 +190,11 @@ jobs:
       - name: Merge all architectures into one GPUParameters.csv
         run: |
           python3 .github/scripts/merge_gpu_parameters.py \
-            GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv \
+            GPU/GPUDataTypes/Definitions/Parameters/GPUParameters.csv \
             $(find artifacts -name optimized_params.csv)
 
       - name: Upload GPUParameters.csv
         uses: actions/upload-artifact@v7
         with:
           name: GPUParameters.csv
-          path: GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv
+          path: GPU/GPUDataTypes/Definitions/Parameters/GPUParameters.csv
