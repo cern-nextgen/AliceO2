@@ -7,7 +7,7 @@ Additional skills and subagents may also exist under `.claude/`
 (`.claude/skills/`, `.claude/agents/`) — these are local, not necessarily
 committed yet, and separate from the ones in `.skills/`.
 
-For work on `GPU/GPUTracking/SectorTracker` specifically (the `TrackletConstructor`,
+For work on `GPU/TPCSectorTracker` specifically (the `TrackletConstructor`,
 `TrackletSelector`, `ExtrapolationTracking` kernels), start with the
 `sectortracker-context` skill instead of re-locating source files, thesis
 sections, or past findings from scratch.
@@ -37,7 +37,7 @@ unless the task needs them. If neither names a stream, ask which one.
 | Sector tracker development | `sector-tracker` | Optimize `TrackletConstructor`, `TrackletSelector`, `ExtrapolationTracking` | `.claude/skills/sectortracker-context/SKILL.md`; `/shared/gpu-notes/TrackletConstructor.md`; `/shared/gpu-notes/TrackletSelector.md`; `/shared/gpu-notes/ExtrapolationTracking.md`; `.claude/skills/fetch-benchmark-artifacts/SKILL.md` | any GPU |
 | Benchmark CI | `benchmark-ci` | `.github/workflows/standalone-benchmark.yml`: fetch, compare and plot runs | `/shared/gpu-notes/CI.md`; `.claude/skills/fetch-benchmark-artifacts/SKILL.md`; `.claude/skills/plot-benchmark-comparison/SKILL.md` | any |
 | Performance monitoring CI | `perf-monitoring-ci` | Regression monitoring of the benchmark over commits | `/shared/gpu-notes/CI.md`; `.github/workflows/performance-monitoring.yml`; `.github/workflows/performance-plot.yml` | any |
-| Autotuning | `autotuning` | `GPU/GPUTracking/Definitions/Parameters/GPUParameters.csv` tuning, tuner repo `/root/alice/O2GPU-autotuner`, `.github/workflows/autotune-gpu-parameters.yml` | `/shared/gpu-notes/autotuning.md`; `/root/alice/O2GPU-autotuner/README.md`; `.github/workflows/autotune-gpu-parameters.yml` | the GPU being tuned |
+| Autotuning | `autotuning` | `GPU/GPUDataTypes/Definitions/Parameters/GPUParameters.csv` tuning, tuner repo `/root/alice/O2GPU-autotuner`, `.github/workflows/autotune-gpu-parameters.yml` | `/shared/gpu-notes/autotuning.md`; `/root/alice/O2GPU-autotuner/README.md`; `.github/workflows/autotune-gpu-parameters.yml` | the GPU being tuned |
 | AMD compiler / kernel faults | `amd-kernel-faults` | Reproduce and isolate crashes in AMD builds (e.g. `GPUTPCGMMergerTrackFit_rebuild` on MI300X) | `/shared/gpu-notes/GPUTPCGMMergerTrackFit_rebuild.md` | MI300X (reproduces only there so far) |
 
 Rules that apply to every stream:
