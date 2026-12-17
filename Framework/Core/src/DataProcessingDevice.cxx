@@ -601,15 +601,12 @@ static auto forwardInputs = [](ServiceRegistryRef registry, TimesliceSlot slot, 
     if (forwardedParts[fi].Size() == 0) {
       continue;
     }
-    ForwardChannelInfo info = proxy.getForwardChannelInfo(ChannelIndex{fi});
-    auto& parts = forwardedParts[fi];
-    if (info.policy == nullptr) {
-      O2_SIGNPOST_EVENT_EMIT_ERROR(forwarding, sid, "forwardInputs", "Forwarding to %{public}s %d has no policy.", info.name.c_str(), fi);
-      continue;
-    }
-    O2_SIGNPOST_EVENT_EMIT(forwarding, sid, "forwardInputs", "Forwarding to %{public}s %d", info.name.c_str(), fi);
-    info.policy->forward(parts, ChannelIndex{fi}, registry);
+    DataProcessingHelpers::queueOutbound(registry, forwardedParts[fi],
+                                         {.kind = OutboundItem::Kind::Forward, .channel = ChannelIndex{fi}, .slot = slot});
   }
+  // Everything queued above goes out here, before the oldest possible timeslice
+  // is posted below: that ordering is the reason they share a queue.
+  DataProcessingHelpers::drainOutbound(registry);
 
   auto& asyncQueue = registry.get<AsyncQueue>();
   auto& decongestion = registry.get<DecongestionService>();
@@ -1886,15 +1883,11 @@ auto forwardOnInsertion(ServiceRegistryRef& ref, std::span<fair::mq::MessagePtr>
     if (forwardedParts[fi].Size() == 0) {
       continue;
     }
-    ForwardChannelInfo info = proxy.getForwardChannelInfo(ChannelIndex{fi});
-    auto& parts = forwardedParts[fi];
-    if (info.policy == nullptr) {
-      O2_SIGNPOST_EVENT_EMIT_ERROR(forwarding, sid, "forwardInputs", "Forwarding to %{public}s %d has no policy.", info.name.c_str(), fi);
-      continue;
-    }
-    O2_SIGNPOST_EVENT_EMIT(forwarding, sid, "forwardInputs", "Forwarding to %{public}s %d", info.name.c_str(), fi);
-    info.policy->forward(parts, ChannelIndex{fi}, ref);
+    // Through the queue, like every other send: a pool thread may be draining
+    // it into this very channel, and two threads in one socket lose messages.
+    DataProcessingHelpers::queueOutbound(ref, forwardedParts[fi], {.kind = OutboundItem::Kind::Forward, .channel = ChannelIndex{fi}});
   }
+  DataProcessingHelpers::drainOutbound(ref);
   auto& asyncQueue = ref.get<AsyncQueue>();
   auto& decongestion = ref.get<DecongestionService>();
   O2_SIGNPOST_ID_GENERATE(aid, async_queue);
@@ -2277,9 +2270,10 @@ bool DataProcessingDevice::tryDispatchComputation(ServiceRegistryRef ref, std::v
   // move these to some thread local store and the rest of the lambdas
   // should work just fine.
   SlotArena currentSetOfInputs;
+  TimesliceId dispatching{TimesliceId::INVALID};
 
   //
-  auto getInputSpan = [ref, &currentSetOfInputs](TimesliceSlot slot, CompletionPolicy::CompletionOp op, uint64_t timeslice) {
+  auto getInputSpan = [ref, &currentSetOfInputs, &dispatching](TimesliceSlot slot, CompletionPolicy::CompletionOp op, uint64_t timeslice) {
     auto& relayer = ref.get<DataRelayer>();
     auto& queue = ref.get<DataProcessorContext>().completedSlots;
     // The relayer hands the arena over and it goes through the queue, which is
@@ -2288,6 +2282,8 @@ bool DataProcessingDevice::tryDispatchComputation(ServiceRegistryRef ref, std::v
     // cannot refuse: getReadyToProcess() clears the slot's dirty flag, so an
     // action declared ready and then not completed would simply be lost.
     // Batching has to answer that before this can run deeper.
+    // Before the slot is freed: the loop must never see it free and this unset.
+    ref.get<TimesliceIndex>().markAsDispatching({timeslice}, std::exchange(dispatching, {timeslice}));
     auto arena = relayer.completeSlot(slot, op);
     CompletedSlot what{.slot = slot,
                        .op = op,
@@ -2711,6 +2707,7 @@ bool DataProcessingDevice::tryDispatchComputation(ServiceRegistryRef ref, std::v
     }
     O2_SIGNPOST_END(device, aid, "device", "Done processing action on slot %lu for action %{public}s", action.slot.index, fmt::format("{}", action.op).c_str());
   }
+  ref.get<TimesliceIndex>().markAsDispatching({TimesliceId::INVALID}, dispatching);
   O2_SIGNPOST_END(device, sid, "device", "Start processing ready actions");
 
   // We now broadcast the end of stream if it was requested

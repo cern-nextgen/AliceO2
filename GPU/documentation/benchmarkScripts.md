@@ -1,6 +1,6 @@
 # Benchmarking a range of commits
 
-Four Python scripts in [GPU/GPUTracking/Standalone/scripts](https://github.com/AliceO2Group/AliceO2/blob/dev/GPU/GPUTracking/Standalone/scripts) measure the performance and the physics results of the GPU reconstruction for every commit in a range, using the standalone benchmark (see [build-standalone.md](https://github.com/AliceO2Group/AliceO2/blob/dev/GPU/documentation/build-standalone.md)), and summarize the results:
+Four Python scripts in [GPU/GPUStandalone/scripts](https://github.com/AliceO2Group/AliceO2/blob/dev/GPU/GPUStandalone/scripts) measure the performance and the physics results of the GPU reconstruction for every commit in a range, using the standalone benchmark (see [build-standalone.md](https://github.com/AliceO2Group/AliceO2/blob/dev/GPU/documentation/build-standalone.md)), and summarize the results:
 
 | Script | Purpose |
 |--------|---------|
@@ -85,6 +85,7 @@ benchmarkAnalyze.py RESULT_DIR GIT_REPO FIRST_COMMIT LAST_COMMIT [OPTIONS]
   - `noqa`: no QA columns (including the QA track count) and no QA plots.
   - `nokernels`: no kernel columns and no kernel plot.
   - `listmissing`: before the analysis, prints author date, hash and the first 150 characters of the commit message of every commit in the range without a result folder (folders still containing `running.tmp` are listed too, marked as such).
+  - `externaltimes`: reads `times.csv` from the current directory and adds its wall times per event to the PDF plot `benchmarkPlot_pipeline_date.pdf` (all other plots, the HTML plots and the tables are unchanged). `times.csv` has 2 columns per dataset, `<name> date` (ISO date and time, without time zone = UTC) and `<name> wall time (us)`, e.g. measurements of other GPUs or software versions. The rows of a dataset are sorted by date, and each one is placed at least 1 h after the previous one, as for the commits.
 
 Values taken from the outputs:
 - `pipelined.txt`: average number of output tracks (rounded to an integer), pipeline wall time per event.
@@ -132,7 +133,7 @@ For results of old commits, whose `qa.txt` lacks the `QA Stats` lines (efficienc
 
 ```
 mkdir -p /data/bench/benchmarkResults
-cd /path/to/alice && source O2/GPU/GPUTracking/Standalone/cmake/prepare.sh   # folder with O2 and the aliBuild sw folder
+cd /path/to/alice && source O2/GPU/GPUStandalone/cmake/prepare.sh   # folder with O2 and the aliBuild sw folder
 BENCHMARK_QA_RUNDIR=/path/to/standalone-qa BENCHMARK_QA_ARGUMENTS="" benchmarkCommits.py /data/bench /path/to/standalone dev~50 dev -g --gpuType CUDA
 benchmarkAnalyze.py /data/bench /path/to/O2 dev~50 dev
 benchmarkCleanup.py /data/bench /path/to/O2 dev~20 dev       # list folders outside the range

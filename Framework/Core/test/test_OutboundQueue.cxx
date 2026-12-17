@@ -13,8 +13,12 @@
 #include <fairmq/TransportFactory.h>
 #include <catch_amalgamated.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include <type_traits>
+#include <vector>
 
 using namespace o2::framework;
 
@@ -76,8 +80,9 @@ TEST_CASE("OutboundQueue keeps an OldestPossible behind the sends it describes")
   auto second = makeParts(transport.get(), 2);
   REQUIRE(queue.push(first, {.kind = OutboundItem::Kind::Send}));
   REQUIRE(queue.push(second, {.kind = OutboundItem::Kind::Forward}));
-  REQUIRE(queue.push({.kind = OutboundItem::Kind::OldestPossible,
-                      .oldestPossibleTimeslice = 42}));
+  auto third = makeParts(transport.get(), 3);
+  REQUIRE(queue.push(third, {.kind = OutboundItem::Kind::OldestPossibleOutput,
+                             .oldestPossibleTimeslice = 42}));
 
   OutboundItem got{};
   REQUIRE(queue.pop(got));
@@ -91,11 +96,9 @@ TEST_CASE("OutboundQueue keeps an OldestPossible behind the sends it describes")
   queue.release(got.parts);
 
   REQUIRE(queue.pop(got));
-  CHECK(got.kind == OutboundItem::Kind::OldestPossible);
+  CHECK(got.kind == OutboundItem::Kind::OldestPossibleOutput);
   CHECK(got.oldestPossibleTimeslice == 42);
-  // It carried nothing, but it still took a slot so that available() means
-  // what it says.
-  CHECK(queue.parts(got.parts).Size() == 0);
+  CHECK(stampOf(queue.parts(got.parts)) == 3);
   queue.release(got.parts);
 
   CHECK(queue.available() == 8);
@@ -117,14 +120,62 @@ TEST_CASE("OutboundQueue leaves the parts alone when it is full")
   REQUIRE_FALSE(queue.push(rejected, {}));
   CHECK(rejected.Size() == 1);
   CHECK(stampOf(rejected) == 3);
-  // An item with nothing to carry is refused on the same terms.
-  CHECK_FALSE(queue.push({.kind = OutboundItem::Kind::OldestPossible}));
 
   OutboundItem got{};
   REQUIRE(queue.pop(got));
   queue.release(got.parts);
   REQUIRE(queue.push(rejected, {}));
   CHECK(rejected.Size() == 0);
+}
+
+TEST_CASE("OutboundQueue keeps each producer's order with several producers")
+{
+  // How the queue is used with a thread pool: every stream pushes, one thread at
+  // a time drains. Pushing with the non-spinning x9 write wedges this within a
+  // few thousand items, so the drain gives up after a while without progress.
+  constexpr int PRODUCERS = 4;
+  constexpr uint64_t ROUNDS = 20000;
+  OutboundQueue queue(8);
+  std::atomic<bool> stop = false;
+
+  std::vector<std::thread> producers;
+  for (int p = 0; p < PRODUCERS; ++p) {
+    producers.emplace_back([&, p]() {
+      for (uint64_t i = 0; i < ROUNDS && !stop; ++i) {
+        fair::mq::Parts parts;
+        // Full is normal here: the drain makes room.
+        while (!queue.push(parts, {.channel = ChannelIndex{p}, .oldestPossibleTimeslice = i}) && !stop) {
+        }
+      }
+    });
+  }
+
+  std::vector<uint64_t> next(PRODUCERS, 0);
+  uint64_t popped = 0;
+  int outOfOrder = 0;
+  auto lastProgress = std::chrono::steady_clock::now();
+  while (popped < PRODUCERS * ROUNDS) {
+    OutboundItem item{};
+    if (!queue.pop(item)) {
+      if (std::chrono::steady_clock::now() - lastProgress > std::chrono::seconds(5)) {
+        break;
+      }
+      continue;
+    }
+    lastProgress = std::chrono::steady_clock::now();
+    if (item.oldestPossibleTimeslice != next[item.channel.value]++) {
+      outOfOrder++;
+    }
+    queue.release(item.parts);
+    popped++;
+  }
+  stop = true;
+  for (auto& producer : producers) {
+    producer.join();
+  }
+  CHECK(popped == PRODUCERS * ROUNDS);
+  CHECK(outOfOrder == 0);
+  CHECK(queue.available() == queue.capacity());
 }
 
 TEST_CASE("OutboundQueue rounds the capacity up to something x9 accepts")
