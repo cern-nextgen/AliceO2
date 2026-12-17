@@ -17,21 +17,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [nvidia-h100, nvidia-rtx6000, nvidia-l40s, amd-mi300x, amd-w7900, cpu]
+        name: [nvidia-h100, nvidia-l40s, amd-mi300x, amd-w7900, cpu]
         include:
           - name: nvidia-h100
             runner: cern-nextgen-h100
             image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
             cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=90
-            cmake_jobs: 8
-            profiler_runs: 12
-            standalone_runs: 42
-            backend: "-g"
-            metrics: Occupancy WarpStateStats ComputeWorkloadAnalysis LaunchStats SpeedOfLight
-          - name: nvidia-rtx6000
-            runner: cern-nextgen-rtx6000
-            image: registry.cern.ch/ngt-wp1.7/wp1.7-cuda-devel-rockylinux10@sha256:b2c95b1d9477cdb287c8436e03d947e0e9f26cafc8814a886b6310c6027bdfbf
-            cmake_args: -DENABLE_CUDA=1 -DENABLE_HIP=0 -DCUDA_COMPUTETARGET=120
             cmake_jobs: 8
             profiler_runs: 12
             standalone_runs: 42
@@ -114,7 +105,7 @@ jobs:
           source /etc/profile.d/modules.sh
           module load ${MODULES}
           mkdir -p ${STANDALONE_DIR}
-          cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=${DETERMINISTIC_MODE} -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUTracking/Standalone/
+          cmake -B ${STANDALONE_DIR}/build ${{ matrix.cmake_args }} -DGPUCA_DETERMINISTIC_MODE=${DETERMINISTIC_MODE} -DCMAKE_INSTALL_PREFIX=${STANDALONE_DIR} ${ALICE_SOURCE_DIR}/GPU/GPUStandalone/
           cmake --build ${STANDALONE_DIR}/build --target install -j ${{ matrix.cmake_jobs }}
         env:
           DETERMINISTIC_MODE: GPU
@@ -143,7 +134,7 @@ jobs:
           python3 ${ALICE_SOURCE_DIR}/.github/scripts/profiler_standalone.py --discard ${WARMUP_RUNS} --input ${ARTIFACT_DIR}/${BENCHMARK_CSV} --output ${ARTIFACT_DIR}/summary_${BENCHMARK_CSV}
 
       - name: Profiler - Nsight Systems
-        if: ${{ matrix.name == 'nvidia-h100' || matrix.name == 'nvidia-rtx6000' || matrix.name == 'nvidia-l40s' }}
+        if: ${{ matrix.name == 'nvidia-h100' || matrix.name == 'nvidia-l40s' }}
         run: |
           source /etc/profile.d/modules.sh
           module load ${MODULES}
@@ -151,7 +142,7 @@ jobs:
           nsys profile -o ${ARTIFACT_DIR}/${{ matrix.name }} ./ca ${TIMING_CA_ARGS} --runs ${{ matrix.profiler_runs }} --debug 0  # Generates ${ARTIFACT_DIR}/${{ matrix.name }}.nsys-rep
 
       - name: Profiler - Nsight Compute
-        if: ${{ matrix.name == 'nvidia-h100' || matrix.name == 'nvidia-rtx6000' }}
+        if: ${{ matrix.name == 'nvidia-h100' }}
         run: |
           source /etc/profile.d/modules.sh
           module load ${MODULES}
