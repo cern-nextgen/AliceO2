@@ -1,0 +1,56 @@
+name: Performance Plot
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch whose benchmark results are plotted (blank = the branch this is dispatched from)"
+        required: false
+        default: ""
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  plot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Collect the CSV files of all benchmark runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch || github.ref_name }}
+        run: |
+          mkdir -p merged
+          # Oldest run first, so that the rows end up in the order of the commits
+          runs=$(gh run list --workflow performance-monitoring.yml --branch "${BRANCH}" --event push --status completed \
+            --limit 1000 --json databaseId,createdAt --jq 'sort_by(.createdAt) | .[].databaseId')
+          for run in ${runs}; do
+            if ! gh run download ${run} --pattern 'performance-*' --dir runs/${run}; then
+              echo "::warning::no results of run ${run}, the artifacts may have expired"
+              continue
+            fi
+            for csv in $(find runs/${run} -name 'performance_*.csv'); do
+              merged=merged/$(basename ${csv})
+              [ -f ${merged} ] || head -n 1 ${csv} > ${merged}
+              tail -n +2 ${csv} >> ${merged}
+            done
+          done
+          ls merged/*.csv || { echo "::error::no results found for ${BRANCH}"; exit 1; }
+
+      - name: Plot
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install --quiet matplotlib
+          venv/bin/python .github/scripts/plot_performance.py merged/performance_*.csv --out-dir plots
+
+      - name: Upload Plots
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-plots
+          path: |
+            merged/*.csv
+            plots/*.png

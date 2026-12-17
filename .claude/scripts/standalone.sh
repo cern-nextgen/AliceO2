@@ -5,7 +5,7 @@ set -euo pipefail
 
 # All paths are made absolute, as ca runs inside the install directory
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-source_dir=$(cd "$script_dir/../.." && pwd)/GPU/GPUTracking/Standalone
+source_dir=$(cd "$script_dir/../.." && pwd)/GPU/GPUStandalone
 scratch=$(realpath -m "${O2_SCRATCH:-/scratch/o2-standalone}")
 events_root=$(realpath -m "${O2_EVENTS_DIR:-/root/standalone/events}")
 default_reference=$(realpath -m "${O2_REFERENCE:-/root/alice/o2-simple-GPU.out}")
