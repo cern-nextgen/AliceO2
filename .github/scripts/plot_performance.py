@@ -1,12 +1,16 @@
-"""Plot the wall time per commit from the CSV files of performance-monitoring.yml, one PNG per GPU.
+"""Plot the wall time of the last commits of the current branch from the data branch of performance-monitoring.yml, one PNG per GPU.
 
-Usage: plot_performance.py performance_<gpu>.csv ... [--out-dir DIR]
+Usage: plot_performance.py --data DIR [--count N] [--out-dir DIR]
+
+Run it in a checkout of the branch to plot, DIR holds the performance_<gpu>.csv files of the data branch.
+A commit without a row there is missing and shown as a gap.
 """
 
 import argparse
 import csv
 import math
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,25 +25,29 @@ COLOR = "#0072B2"
 FAILED_COLOR = "#D55E00"
 
 
-def read(path):
-    """Return the commits, their times in seconds (None if failed) and the indices of the unchanged ones."""
-    commits, times, unchanged = [], [], []
-    last = None
+def read(path, count):
+    """Return the commits of the branch (oldest first), their statuses and their times in seconds (None if there is none)."""
     with open(path, newline="") as f:
-        for row in csv.DictReader(f):
-            value = row["wall_time_us"]
-            if value == "no change":  # same build as the last measured commit
-                unchanged.append(len(commits))
-                time = last
-            else:
-                time = last = float(value) / 1e6 if value else None
-            commits.append(row["commit"][:8])
-            times.append(time)
-    return commits, times, unchanged
+        rows = {row["commit"]: row for row in csv.DictReader(f)}
+    log = subprocess.run(["git", "rev-list", "-n", str(count), "HEAD"], capture_output=True, text=True, check=True)
+    commits = log.stdout.split()[::-1]
+    statuses, times = [], []
+    for commit in commits:
+        row = rows.get(commit, {"status": "missing", "wall_time_us": ""})
+        statuses.append(row["status"])
+        times.append(float(row["wall_time_us"]) / 1e6 if row["wall_time_us"] else None)
+    return commits, statuses, times
 
 
-def plot(path, out_dir):
-    commits, times, unchanged = read(path)
+def plot(path, count, out_dir):
+    commits, statuses, times = read(path, count)
+    with open(out_dir / path.name, "w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["commit", "status", "wall_time_us"])
+        for commit, status, time in zip(commits, statuses, times):
+            writer.writerow([commit, status, "" if time is None else round(time * 1e6)])
+    commits = [commit[:8] for commit in commits]
+    unchanged = [i for i, status in enumerate(statuses) if status == "unchanged"]
     gpu = path.stem.removeprefix("performance_")
     n = len(commits)
     width = min(max(8, 0.3 * n), 24)
@@ -51,8 +59,8 @@ def plot(path, out_dir):
     ax.plot(measured, [times[i] for i in measured], "o", color=COLOR, markersize=6, label="measured")
     repeated = [i for i in unchanged if times[i] is not None]
     if repeated:
-        ax.plot(repeated, [times[i] for i in repeated], "o", color=COLOR, markerfacecolor="white", markersize=6, label="no change")
-    failed = [i for i in x if times[i] is None]
+        ax.plot(repeated, [times[i] for i in repeated], "o", color=COLOR, markerfacecolor="white", markersize=6, label="unchanged")
+    failed = [i for i in x if statuses[i] == "failed"]
     if failed:  # at the bottom of the plot, independent of the y range
         ax.plot(failed, [0.03] * len(failed), "x", color=FAILED_COLOR, markersize=8, markeredgewidth=2,
                 transform=ax.get_xaxis_transform(), label="failed")
@@ -84,13 +92,17 @@ def plot(path, out_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("csv_files", nargs="+", type=Path, help="performance_<gpu>.csv")
+    parser.add_argument("--data", type=Path, required=True, help="directory with the performance_<gpu>.csv files of the data branch")
+    parser.add_argument("--count", type=int, default=100, help="number of commits, counted back from HEAD")
     parser.add_argument("--out-dir", type=Path, default=Path("."), help="where to write the PNGs")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    for path in args.csv_files:
-        plot(path, args.out_dir)
+    paths = sorted(args.data.glob("performance_*.csv"))
+    if not paths:
+        sys.exit(f"no performance_<gpu>.csv in {args.data}")
+    for path in paths:
+        plot(path, args.count, args.out_dir)
 
 
 if __name__ == "__main__":

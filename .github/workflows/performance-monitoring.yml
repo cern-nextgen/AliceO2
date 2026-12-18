@@ -3,31 +3,15 @@ name: Performance Monitoring
 on:
   push:
     branches: [ngt-ci-pipeline]
-    # Same paths as BUILD_PATHS below
-    paths:
-      - 'GPU/**'
-      - 'Common/**'
-      - 'DataFormats/**'
-      - 'dependencies/**'
-      - 'Framework/Foundation/3rdparty/**'
-      - 'Detectors/Base/**'
-      - 'Detectors/Raw/**'
-      - 'Detectors/ITSMFT/common/**'
-      - 'Detectors/ITSMFT/ITS/**'
-      - 'Detectors/TOF/base/**'
-      - 'Detectors/TPC/base/**'
-      - 'Detectors/TPC/reconstruction/**'
-      - 'Detectors/TRD/base/**'
-      - '!**/*.md'
-  # Benchmarks the commits of from..to (the workflow file of the branch it is dispatched from is used), e.g. to repeat a range after changing this file
+  # Repeats the last `count` commits of the branch it is dispatched from (e.g. after a rebase or a hung job); the workflow file of that branch is used
   workflow_dispatch:
     inputs:
-      from:
-        description: "Benchmark the commits after this one (exclusive); blank = only the commit given as to"
-        default: ""
-      to:
-        description: "Last commit to benchmark; blank = the head of the branch this is dispatched from"
-        default: ""
+      count:
+        description: "Number of commits, counted back from the head of the branch, to benchmark again"
+        default: "10"
+
+permissions:
+  contents: read
 
 jobs:
   commits:
@@ -43,17 +27,20 @@ jobs:
       - name: List commits
         id: list
         env:
-          BEFORE: ${{ github.event.before || inputs.from }}
-          TO: ${{ inputs.to || github.sha }}
+          BEFORE: ${{ github.event.before }}
+          COUNT: ${{ inputs.count }}
         run: |
-          TO=$(git rev-parse --verify "${TO}^{commit}")
-          # All commits brought in by this push (or in from..to), ancestors before descendants
-          if git cat-file -e "${BEFORE}^{commit}" 2> /dev/null; then
-            commits=$(git rev-list --date-order --reverse "${BEFORE}..${TO}" | tr '\n' ' ')
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ]; then
+            commits=$(git rev-list --date-order --reverse -n "${COUNT}" HEAD | tr '\n' ' ')
           else
-            commits="" # new branch, force push or no from
+            # All commits brought in by this push, ancestors before descendants
+            if git cat-file -e "${BEFORE}^{commit}" 2> /dev/null; then
+              commits=$(git rev-list --date-order --reverse "${BEFORE}..${GITHUB_SHA}" | tr '\n' ' ')
+            else
+              commits="" # new branch or force push
+            fi
+            commits=${commits:-${GITHUB_SHA}}
           fi
-          commits=${commits:-${TO}}
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
           git log --no-walk=unsorted --format='- %h %s' $commits | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -126,17 +113,20 @@ jobs:
           source /etc/profile.d/modules.sh
           module load ${MODULES}
           ulimit -c 0 # a GPU memory fault can write core dumps of tens of GB
-          echo "commit,wall_time_us" > ${GITHUB_WORKSPACE}/${TIMING_CSV}
+          echo "commit,status,wall_time_us" > ${GITHUB_WORKSPACE}/${TIMING_CSV}
           failed=0
           measured="" # last commit with a measured time
+          measured_time=""
           for commit in ${{ needs.commits.outputs.commits }}; do
             echo "::group::${commit}"
             wall_time=""
+            status=""
             # stderr of the build, kept only if the build fails
             build_log=${GITHUB_WORKSPACE}/build_${{ matrix.name }}_${commit}.log
             # If nothing used by the standalone build changed since the last measured commit, the build would be the same
             if [ -n "${measured}" ] && git -C ${ALICE_SOURCE_DIR} diff --quiet ${measured} ${commit} -- ${BUILD_PATHS} ':(exclude,glob)**/*.md'; then
-              wall_time="no change"
+              status=unchanged
+              wall_time=${measured_time}
             else
               rm -rf ${STANDALONE_DIR}
               mkdir -p ${STANDALONE_DIR}/build
@@ -158,10 +148,13 @@ jobs:
               echo "::error::${commit} could not be benchmarked"
               failed=1
               measured=""
-            elif [ "${wall_time}" != "no change" ]; then
+              status=failed
+            elif [ "${status}" != unchanged ]; then
               measured=${commit}
+              measured_time=${wall_time}
+              status=measured
             fi
-            echo "${commit},${wall_time}" >> ${GITHUB_WORKSPACE}/${TIMING_CSV}
+            echo "${commit},${status},${wall_time}" >> ${GITHUB_WORKSPACE}/${TIMING_CSV}
           done
           cat ${GITHUB_WORKSPACE}/${TIMING_CSV}
           exit ${failed}
@@ -182,3 +175,38 @@ jobs:
           path: build_${{ matrix.name }}_*.log
           if-no-files-found: ignore
           retention-days: 14
+
+  # Stores the results of this run in the data branch, one row per commit, newer rows replace older ones.
+  # If the push is rejected (another run published in the meantime), re-run this job.
+  publish:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          path: code
+
+      - name: Checkout Data Branch
+        uses: actions/checkout@v7
+        with:
+          ref: performance-data
+          path: data
+
+      - name: Publish Results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ github.run_id }} --pattern 'performance-*' --dir artifacts || echo "::warning::no results to publish"
+          python3 code/.github/scripts/merge_performance.py artifacts data
+          cd data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add performance_*.csv
+          git diff --cached --quiet && exit 0
+          git commit -m "Performance Monitoring run ${{ github.run_id }}"
+          git push origin HEAD:performance-data
