@@ -3,12 +3,15 @@ name: Performance Monitoring
 on:
   push:
     branches: [ngt-ci-pipeline]
-  # Repeats the last `count` commits of the branch it is dispatched from (e.g. after a rebase or a hung job); the workflow file of that branch is used
+  # Repeats `count` commits counted back from `head` (default: the head of the branch it is dispatched from), e.g. after a rebase or a hung job; the workflow file of that branch is used
   workflow_dispatch:
     inputs:
       count:
-        description: "Number of commits, counted back from the head of the branch, to benchmark again"
+        description: "Number of commits, counted back from the head, to benchmark again"
         default: "10"
+      head:
+        description: "Commit (hash, tag or branch) to count back from; blank = the head of the branch this is dispatched from"
+        default: ""
 
 permissions:
   contents: read
@@ -29,9 +32,11 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           COUNT: ${{ inputs.count }}
+          HEAD_COMMIT: ${{ inputs.head }}
         run: |
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ]; then
-            commits=$(git rev-list --date-order --reverse -n "${COUNT}" HEAD | tr '\n' ' ')
+            commits=$(git rev-list --date-order --reverse -n "${COUNT}" "${HEAD_COMMIT:-HEAD}")
+            commits=${commits//$'\n'/ }
           else
             # All commits brought in by this push, ancestors before descendants
             if git cat-file -e "${BEFORE}^{commit}" 2> /dev/null; then
@@ -175,38 +180,3 @@ jobs:
           path: build_${{ matrix.name }}_*.log
           if-no-files-found: ignore
           retention-days: 14
-
-  # Stores the results of this run in the data branch, one row per commit, newer rows replace older ones.
-  # If the push is rejected (another run published in the meantime), re-run this job.
-  publish:
-    needs: benchmark
-    if: always()
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-        with:
-          path: code
-
-      - name: Checkout Data Branch
-        uses: actions/checkout@v7
-        with:
-          ref: performance-data
-          path: data
-
-      - name: Publish Results
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download ${{ github.run_id }} --pattern 'performance-*' --dir artifacts || echo "::warning::no results to publish"
-          python3 code/.github/scripts/merge_performance.py artifacts data
-          cd data
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add performance_*.csv
-          git diff --cached --quiet && exit 0
-          git commit -m "Performance Monitoring run ${{ github.run_id }}"
-          git push origin HEAD:performance-data

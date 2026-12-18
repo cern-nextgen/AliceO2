@@ -1,9 +1,9 @@
-"""Plot the wall time of the last commits of the current branch from the data branch of performance-monitoring.yml, one PNG per GPU.
+"""Plot the wall time of the last commits of the current branch from the CSV files of performance-monitoring.yml, one PNG per GPU.
 
 Usage: plot_performance.py --data DIR [--count N] [--out-dir DIR]
 
-Run it in a checkout of the branch to plot, DIR holds the performance_<gpu>.csv files of the data branch.
-A commit without a row there is missing and shown as a gap.
+Run it in a checkout of the branch to plot. DIR holds one performance_<gpu>.csv per GPU, the CSV files of all runs
+concatenated oldest first (if a commit has several rows, the last one counts). A commit without a row is missing and shown as a gap.
 """
 
 import argparse
@@ -92,7 +92,7 @@ def plot(path, count, out_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data", type=Path, required=True, help="directory with the performance_<gpu>.csv files of the data branch")
+    parser.add_argument("--data", type=Path, required=True, help="directory with the concatenated performance_<gpu>.csv files")
     parser.add_argument("--count", type=int, default=100, help="number of commits, counted back from HEAD")
     parser.add_argument("--out-dir", type=Path, default=Path("."), help="where to write the PNGs")
     args = parser.parse_args()

@@ -8,6 +8,7 @@ on:
         default: "100"
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -19,17 +20,32 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Checkout Data Branch
-        uses: actions/checkout@v7
-        with:
-          ref: performance-data
-          path: data
+      - name: Collect the CSV files of all benchmark runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p merged
+          # Oldest run first: if a commit was measured twice, the later row wins when the plot reads the file
+          runs=$(gh run list --workflow performance-monitoring.yml --status completed \
+            --limit 1000 --json databaseId --jq 'sort_by(.databaseId) | .[].databaseId')
+          for run in ${runs}; do
+            if ! gh run download ${run} --pattern 'performance-*' --dir runs/${run}; then
+              echo "::warning::no results of run ${run}, the artifacts may have expired"
+              continue
+            fi
+            for csv in $(find runs/${run} -name 'performance_*.csv'); do
+              merged=merged/$(basename ${csv})
+              [ -f ${merged} ] || head -n 1 ${csv} > ${merged}
+              tail -n +2 ${csv} >> ${merged}
+            done
+          done
+          ls merged/*.csv || { echo "::error::no results found"; exit 1; }
 
       - name: Plot
         run: |
           python3 -m venv venv
           venv/bin/pip install --quiet matplotlib
-          venv/bin/python .github/scripts/plot_performance.py --data data --count ${{ inputs.count }} --out-dir plots
+          venv/bin/python .github/scripts/plot_performance.py --data merged --count ${{ inputs.count }} --out-dir plots
 
       - name: Upload Plots
         uses: actions/upload-artifact@v7
